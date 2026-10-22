@@ -1,0 +1,25 @@
+#version 450
+
+// Identical exclusive integer scan order to dagr_scan.comp. The first three
+// metadata words are independently assigned; word 3 remains the error flag.
+layout(local_size_x=256,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer ValuesIn { uint valuesIn[]; };
+layout(set=0,binding=1,std430) writeonly buffer ValuesOut { uint valuesOut[]; };
+layout(set=0,binding=2,std430) writeonly buffer Total { uint total[]; };
+layout(push_constant) uniform Constants { uint count; uint totalSlot; } pc;
+shared uint sdata[256];
+void main() {
+    uint lid=gl_LocalInvocationID.x,running=0u;
+    for(uint base=0u;base<pc.count;base+=256u) {
+        uint i=base+lid;
+        uint v=i<pc.count?valuesIn[i]:0u;
+        sdata[lid]=v; barrier();
+        for(uint off=1u;off<256u;off<<=1u) {
+            uint t=lid>=off?sdata[lid-off]:0u;
+            barrier(); sdata[lid]+=t; barrier();
+        }
+        if(i<pc.count) valuesOut[i]=running+sdata[lid]-v;
+        barrier(); running+=sdata[255]; barrier();
+    }
+    if(lid==0u) total[pc.totalSlot]=running;
+}

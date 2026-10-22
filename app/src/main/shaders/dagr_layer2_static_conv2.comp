@@ -1,0 +1,168 @@
+#version 450
+// Exact layer2 shape specialization from the checkpoint manifest: 82->64 / 64->64.
+// Original per-output FP32 accumulation order; packed variant groups two nodes in 128 lanes.
+
+// DAGr SplineConv message + aggregation, fused. Port of
+// dagr/src/dagr/model/layers/spline_conv.py (MySplineConv) for degree = 1, dim = 2.
+//
+// WHY THIS DOES NOT SHIP THE LUT. Upstream's init_lut() precomputes the spline basis for
+// every integer displacement into lut_weights of shape (2rx+1, 2ry+1, Cin, Cout). Across
+// the network that materialises 4021 MB in fp32 -- layer5's single table is 1 GB -- while
+// the weights behind it total 6.93 MB. The table is a desktop VRAM-for-speed trade, not
+// part of the model, and it is not in the checkpoint (it is regenerated at load time).
+// This shader evaluates the basis instead: for degree 1 and dim 2 an edge touches exactly
+// 2^2 = 4 basis functions, so the cost is 4 weighted (Cin,Cout) accumulations per edge
+// against a 7 MB resident weight tensor. Verified against the desktop golden: identical
+// basis indices and weights (max diff 0), and the resulting conv output matches the LUT
+// path to 4e-06 relative.
+//
+// BASIS, verified numerically against golden stream 03 on 1219 real edges:
+//   is_open_spline = [1,1] -> v = attr * (kernel_size - 1)   (NOT attr * kernel_size)
+//   lo = floor(v), frac = v - lo
+//   the four taps are (lo.x,lo.y) (lo.x+1,lo.y) (lo.x,lo.y+1) (lo.x+1,lo.y+1)
+//   flattened as i.x + i.y * kernel_size, with bilinear weights summing to 1.
+//
+// AGGREGATION WITHOUT ATOMICS. dagr_graph.comp writes lane i's edges into slot range
+// [i*maxNeighbors, ...), so every edge in that range already has dst == i: the edge buffer
+// IS a destination-keyed CSR with fixed stride. One workgroup therefore owns one
+// destination node and accumulates its own incoming edges serially -- the same
+// "one owner per workgroup, one lane per channel" shape the exact-event engines use, and
+// the reason no float atomic is needed (this codebase has no float atomic precedent).
+//
+// ROOT WEIGHT. Upstream is `out = aggregate + lin(x)` with bias=False and root_weight
+// on, WHILE the graph also emits an unconditional self edge. A node's own feature is
+// therefore applied twice, through two different matrices. Both are reproduced here;
+// collapsing them looks reasonable and is wrong.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// (N, Cin) float, row-major.
+layout(set = 0, binding = 0, std430) readonly buffer NodeIn {
+    float nodeIn[];
+};
+
+// (N, 3) float: normalised x, y, t. Only x,y are used (dim = 2).
+layout(set = 0, binding = 1, std430) readonly buffer NodePos {
+    float nodePos[];
+};
+
+// (2, edgeStride) int, destination-keyed CSR from dagr_graph.comp. Row 0 = src.
+layout(set = 0, binding = 2, std430) readonly buffer Edges {
+    int edges[];
+};
+
+// (N,) uint: filled slot count per destination node.
+layout(set = 0, binding = 3, std430) readonly buffer NeighborCounts {
+    uint neighborCounts[];
+};
+
+// (K*K, Cin, Cout) float -- the spline weights straight from the checkpoint.
+layout(set = 0, binding = 4, std430) readonly buffer SplineWeight {
+    float splineWeight[];
+};
+
+// (Cout, Cin) float -- root linear. No bias: upstream builds the conv with bias=False.
+layout(set = 0, binding = 5, std430) readonly buffer RootWeight {
+    float rootWeight[];
+};
+
+// (N, Cout) float.
+layout(set = 0, binding = 6, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;      // N
+    uint inChannels;     // Cin
+    uint outChannels;    // Cout
+    uint kernelSize;     // K (5)
+    uint maxNeighbors;   // K_n
+    uint edgeStride;     // row stride of `edges`
+    uint maxValueBits;   // Cartesian max_value, bit-cast float
+} pc;
+
+// Cartesian(norm=True, cat=False, max_value=M) then clamp(0,1).
+// PyG computes `cart = pos[row] - pos[col]` with (row, col) = edge_index, i.e.
+// SOURCE MINUS DESTINATION -- not the other way round. The sign is invisible in any
+// aggregate check (it only mirrors the basis index about the kernel centre) and was
+// caught here only by diffing reconstructed edge_attr against the golden.
+vec2 edgeAttr(uint src, uint dst, float maxValue) {
+    vec2 ps = vec2(nodePos[3u * src + 0u], nodePos[3u * src + 1u]);
+    vec2 pd = vec2(nodePos[3u * dst + 0u], nodePos[3u * dst + 1u]);
+    vec2 a = (ps - pd) / (2.0 * maxValue) + 0.5;
+    return clamp(a, 0.0, 1.0);
+}
+
+void main() {
+    uint dst = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (dst >= pc.nodeCount) {
+        return;
+    }
+
+    float maxValue = uintBitsToFloat(pc.maxValueBits);
+    uint n = min(neighborCounts[dst], pc.maxNeighbors);
+    uint base = dst * pc.maxNeighbors;
+    uint kk = 5u;
+
+    // Lane c owns output channel c and strides if Cout exceeds the group width, so the
+    // group shape stays valid for any Cout without a specialisation constant.
+    for (uint c = gl_LocalInvocationID.x; c < 64u; c += gl_WorkGroupSize.x) {
+        float acc = 0.0;
+
+        for (uint e = 0u; e < n; e++) {
+            int srcSigned = edges[base + e];
+            if (srcSigned < 0) {
+                continue;                       // sentinel slot, upstream pre-fills -1
+            }
+            uint src = uint(srcSigned);
+            if (src >= pc.nodeCount) {
+                continue;                       // defensive guard against a corrupt graph
+            }
+
+            vec2 attr = edgeAttr(src, dst, maxValue);
+            vec2 v = attr * float(kk - 1u);     // open spline
+            vec2 lo = floor(v);
+            vec2 frac = v - lo;
+            uvec2 i0 = uvec2(lo);
+            // Guard the upper tap: attr == 1 lands exactly on the last knot and i0 + 1
+            // would read one past the table. Upstream does not bounds-check this at all
+            // (spline_conv.py:41-42 truncates without clamping), so out-of-range edge
+            // attributes are an upstream latent fault, not something to reproduce.
+            uvec2 i1 = min(i0 + 1u, uvec2(kk - 1u));
+
+            uint w00 = i0.x + i0.y * kk;
+            uint w10 = i1.x + i0.y * kk;
+            uint w01 = i0.x + i1.y * kk;
+            uint w11 = i1.x + i1.y * kk;
+
+            float b00 = (1.0 - frac.x) * (1.0 - frac.y);
+            float b10 = frac.x * (1.0 - frac.y);
+            float b01 = (1.0 - frac.x) * frac.y;
+            float b11 = frac.x * frac.y;
+
+            uint xbase = src * 64u;
+            uint s00 = (w00 * 64u) * 64u + c;
+            uint s10 = (w10 * 64u) * 64u + c;
+            uint s01 = (w01 * 64u) * 64u + c;
+            uint s11 = (w11 * 64u) * 64u + c;
+
+            for (uint i = 0u; i < 64u; i++) {
+                float xv = nodeIn[xbase + i];
+                uint step = i * 64u;
+                acc += xv * (b00 * splineWeight[s00 + step]
+                           + b10 * splineWeight[s10 + step]
+                           + b01 * splineWeight[s01 + step]
+                           + b11 * splineWeight[s11 + step]);
+            }
+        }
+
+        // root: out += lin(x_dst); rootWeight is (Cout, Cin) row-major, no bias
+        uint xbase = dst * 64u;
+        uint rbase = c * 64u;
+        for (uint i = 0u; i < 64u; i++) {
+            acc += rootWeight[rbase + i] * nodeIn[xbase + i];
+        }
+
+        nodeOut[dst * 64u + c] = acc;
+    }
+}

@@ -1,0 +1,71 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// mos_gemm_probe4v.comp in half precision, to ask the fp16 question at a tiling that is
+// actually near the arithmetic.
+//
+// The first fp16 probe was run against the 2x2 tile and matched fp32 exactly, which looked
+// like "this device gains nothing from half precision". That tiling turned out to be limited
+// by threads in flight, so it could not have shown an arithmetic gain either way. At 318
+// GFLOP/s the shape is much closer to the multipliers, so the answer here is the real one.
+//
+// That probe raised the ceiling from 194 to 305 GFLOP/s by keeping 256 threads and a 4x4
+// register tile at the same time, which says the earlier plateau was the shader after all.
+// The remaining inner-loop traffic is eight scalar shared reads per sixteen multiply-adds.
+// Here A is transposed as it is staged -- the global reads stay coalesced, only the shared
+// writes scatter -- so both operands come out of shared memory as one vec4 each, two reads
+// per sixteen multiply-adds.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+const uint TILE = 64u;
+const uint KSTEP = 32u;
+
+layout(set = 0, binding = 0, std430) readonly buffer MatA { float16_t a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer MatB { float16_t b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MatC { float16_t c[]; };
+
+layout(push_constant) uniform Params { uint M, N, K, pad; } params;
+
+shared f16vec4 tileA[KSTEP][TILE / 4u];
+shared f16vec4 tileB[KSTEP][TILE / 4u];
+
+void main() {
+    const uint tileRow = gl_WorkGroupID.y * TILE;
+    const uint tileCol = gl_WorkGroupID.x * TILE;
+    const uint lane = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    const uint row0 = tileRow + gl_LocalInvocationID.y * 4u;
+    const uint col0 = tileCol + gl_LocalInvocationID.x * 4u;
+
+    f16vec4 acc[4];
+    for (uint i = 0u; i < 4u; ++i) acc[i] = f16vec4(0.0hf);
+
+    for (uint k0 = 0u; k0 < params.K; k0 += KSTEP) {
+        for (uint s = 0u; s < 8u; ++s) {
+            const uint index = s * 256u + lane;
+            const uint ar = index / KSTEP;
+            const uint ak = index % KSTEP;
+            tileA[ak][ar >> 2u][ar & 3u] = (tileRow + ar < params.M && k0 + ak < params.K)
+                                               ? a[(tileRow + ar) * params.K + k0 + ak] : 0.0hf;
+            const uint bk = index / TILE;
+            const uint bc = index % TILE;
+            tileB[bk][bc >> 2u][bc & 3u] = (k0 + bk < params.K && tileCol + bc < params.N)
+                                               ? b[(k0 + bk) * params.N + tileCol + bc] : 0.0hf;
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < KSTEP; ++kk) {
+            const f16vec4 av = tileA[kk][gl_LocalInvocationID.y];
+            const f16vec4 bv = tileB[kk][gl_LocalInvocationID.x];
+            for (uint i = 0u; i < 4u; ++i) acc[i] += f16vec4(av[i]) * bv;
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < 4u; ++i) {
+        for (uint j = 0u; j < 4u; ++j) {
+            if (row0 + i < params.M && col0 + j < params.N)
+                c[(row0 + i) * params.N + col0 + j] = acc[i][j];
+        }
+    }
+}

@@ -1,0 +1,149 @@
+#version 450
+
+// The packed table SplineConv with the block's per-node tail fused into the same lane.
+//
+// After the edge loop and the root term, a lane holds acc for its (node, channel). The
+// unfused block stores that to a 7.3 MB intermediate, barriers, and launches another kernel
+// to read it back and apply BatchNorm+ReLU (after conv1) or the skip epilogue (after conv2)
+// -- 3.1 ms for 35 MMAC on the epilogue alone, most of it the round trip through memory.
+// Here the tail runs on the register value:
+//     tail 1:  out = relu( BN1(acc) )
+//     tail 2:  out = relu( BN2(acc) + BN_skip( sum_i W_skipT[i, c] * x0[node, i] ) )
+// The expressions and their evaluation order are exactly those of dagr_bn_relu.comp and
+// dagr_block_epilogue_packed.comp, so the block output stays bit-identical; the A/B asserts
+// it before timing anything.
+//
+// Two weight buffers arrive TRANSPOSED to (Cin, Cout): the 16 lanes of a node then read
+// consecutive addresses for a given i instead of 16 lines 76 bytes apart. The products and
+// their order per lane are unchanged, so this too is bit-identical.
+
+layout(local_size_x_id = 0) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodeIn {
+    float nodeIn[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodePos {
+    float nodePos[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer Edges {
+    int edges[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer NeighborCounts {
+    uint neighborCounts[];
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer OffsetLut {
+    float offsetLut[];
+};
+
+layout(set = 0, binding = 5, std430) readonly buffer RootWeightT {
+    float rootWeightT[];      // (inChannels, outChannels)
+};
+
+layout(set = 0, binding = 6, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(set = 0, binding = 7, std430) readonly buffer BnA {
+    float bnA[];              // (4, outChannels): BN1 for tail 1, BN2 for tail 2
+};
+
+layout(set = 0, binding = 8, std430) readonly buffer BnSkip {
+    float bnSkip[];           // (4, outChannels), tail 2 only
+};
+
+layout(set = 0, binding = 9, std430) readonly buffer SkipWeightT {
+    float skipWeightT[];      // (origChannels, outChannels), tail 2 only
+};
+
+layout(set = 0, binding = 10, std430) readonly buffer NodeOrig {
+    float nodeOrig[];         // the BLOCK's input, tail 2 only
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint inChannels;
+    uint outChannels;
+    uint radius;
+    uint maxNeighbors;
+    uint edgeStride;
+    uint widthBits;
+    uint heightBits;
+    uint groupsPerRow;
+    uint nodesPerGroup;
+    uint epsBits;
+    uint tail;                // 0 = store acc, 1 = BN+ReLU, 2 = skip epilogue
+    uint origChannels;
+    uint baseNode;
+} pc;
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint slotInGroup = lane / pc.outChannels;
+    if (slotInGroup >= pc.nodesPerGroup) {
+        return;
+    }
+    uint dst = pc.baseNode + (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) * pc.nodesPerGroup +
+               slotInGroup;
+    if (dst >= pc.nodeCount) {
+        return;
+    }
+    uint c = lane % pc.outChannels;
+
+    float fw = uintBitsToFloat(pc.widthBits);
+    float fh = uintBitsToFloat(pc.heightBits);
+    int r = int(pc.radius);
+    int side = 2 * r + 1;
+
+    uint n = min(neighborCounts[dst], pc.maxNeighbors);
+    uint base = dst * pc.maxNeighbors;
+    vec2 pd = vec2(nodePos[3u * dst + 0u], nodePos[3u * dst + 1u]);
+
+    float acc = 0.0;
+    for (uint e = 0u; e < n; e++) {
+        int srcSigned = edges[base + e];
+        if (srcSigned < 0) {
+            continue;
+        }
+        uint src = uint(srcSigned);
+        if (src >= pc.nodeCount) {
+            continue;
+        }
+        vec2 ps = vec2(nodePos[3u * src + 0u], nodePos[3u * src + 1u]);
+        int dx = clamp(int(round((ps.x - pd.x) * fw)), -r, r);
+        int dy = clamp(int(round((ps.y - pd.y) * fh)), -r, r);
+        uint slot = uint((dx + r) * side + (dy + r));
+        uint wbase = slot * pc.inChannels * pc.outChannels + c;
+        uint xbase = src * pc.inChannels;
+        for (uint i = 0u; i < pc.inChannels; i++) {
+            acc += nodeIn[xbase + i] * offsetLut[wbase + i * pc.outChannels];
+        }
+    }
+    uint xbase = dst * pc.inChannels;
+    for (uint i = 0u; i < pc.inChannels; i++) {
+        acc += rootWeightT[i * pc.outChannels + c] * nodeIn[xbase + i];
+    }
+
+    float eps = uintBitsToFloat(pc.epsBits);
+    float result = acc;
+    if (pc.tail == 1u) {
+        float y = (acc - bnA[c]) * inversesqrt(bnA[pc.outChannels + c] + eps) *
+                      bnA[2u * pc.outChannels + c] + bnA[3u * pc.outChannels + c];
+        result = max(y, 0.0);
+    } else if (pc.tail == 2u) {
+        float skip = 0.0;
+        uint origBase = dst * pc.origChannels;
+        for (uint i = 0u; i < pc.origChannels; i++) {
+            skip += skipWeightT[i * pc.outChannels + c] * nodeOrig[origBase + i];
+        }
+        float a = (acc - bnA[c]) * inversesqrt(bnA[pc.outChannels + c] + eps) *
+                      bnA[2u * pc.outChannels + c] + bnA[3u * pc.outChannels + c];
+        float b = (skip - bnSkip[c]) * inversesqrt(bnSkip[pc.outChannels + c] + eps) *
+                      bnSkip[2u * pc.outChannels + c] + bnSkip[3u * pc.outChannels + c];
+        result = max(a + b, 0.0);
+    }
+    nodeOut[dst * pc.outChannels + c] = result;
+}

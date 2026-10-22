@@ -1,0 +1,44 @@
+* text=auto
+
+*.kt text eol=lf
+*.kts text eol=lf
+*.xml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+gradlew text eol=lf
+*.bat text eol=crlf
+
+*.apk binary
+*.bin binary
+*.aab binary
+*.jar binary
+*.jpg binary
+*.png binary
+*.webp binary
+*.onnx binary
+*.data binary
+*.torchscript binary
+*.pcapng binary
+*.pptx binary
+*.docx binary
+*.pdf binary
+
+# Frozen fp32 parameters must not pass through newline normalization.
+app/src/main/assets/dagr-weights/**/*.bin binary
+
+# Preserve the measured experiment snapshot bytes and manifest hashes.
+app/** -text
+tools/** -text
+docs/** -text
+gradle/** -text
+build.gradle.kts -text
+settings.gradle.kts -text
+gradle.properties -text
+gradlew -text
+gradlew.bat -text
+
+fixtures/** -text
+resident-source.json -text

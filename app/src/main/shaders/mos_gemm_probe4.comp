@@ -1,0 +1,67 @@
+#version 450
+
+// The same probe with a 4x4 register tile instead of 2x2.
+//
+// The 2x2 version reached 194 GFLOP/s, about 6% of this GPU's nominal peak, which is either
+// the device or the shader. A wider register tile spends each staged value sixteen times
+// instead of four, so if the shader is what is limiting, this moves; if the device is, it
+// does not. Deciding between those two is worth one shader, because the answer says whether
+// batching the layer projections is worth a kernel rewrite.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+const uint TILE = 32u;
+
+layout(set = 0, binding = 0, std430) readonly buffer MatA { float a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer MatB { float b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MatC { float c[]; };
+
+layout(push_constant) uniform Params { uint M, N, K, pad; } params;
+
+shared float tileA[TILE][TILE];
+shared float tileB[TILE][TILE];
+
+void main() {
+    const uint ly = gl_LocalInvocationID.y;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint rowBase = gl_WorkGroupID.y * TILE;
+    const uint colBase = gl_WorkGroupID.x * TILE;
+
+    float acc[4][4];
+    for (uint i = 0u; i < 4u; ++i) for (uint j = 0u; j < 4u; ++j) acc[i][j] = 0.0;
+
+    for (uint k0 = 0u; k0 < params.K; k0 += TILE) {
+        // 64 threads stage a 32x32 tile of each operand: sixteen values per thread.
+        for (uint s = 0u; s < 16u; ++s) {
+            const uint slot = (ly * 8u + lx) * 16u + s;
+            const uint tr = slot / TILE;
+            const uint tc = slot % TILE;
+            const uint ar = rowBase + tr;
+            const uint ac = k0 + tc;
+            tileA[tr][tc] = (ar < params.M && ac < params.K) ? a[ar * params.K + ac] : 0.0;
+            const uint br = k0 + tr;
+            const uint bc = colBase + tc;
+            tileB[tr][tc] = (br < params.K && bc < params.N) ? b[br * params.N + bc] : 0.0;
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < TILE; ++kk) {
+            float av[4];
+            float bv[4];
+            for (uint i = 0u; i < 4u; ++i) av[i] = tileA[ly * 4u + i][kk];
+            for (uint j = 0u; j < 4u; ++j) bv[j] = tileB[kk][lx * 4u + j];
+            for (uint i = 0u; i < 4u; ++i) {
+                for (uint j = 0u; j < 4u; ++j) acc[i][j] += av[i] * bv[j];
+            }
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < 4u; ++i) {
+        const uint r = rowBase + ly * 4u + i;
+        if (r >= params.M) continue;
+        for (uint j = 0u; j < 4u; ++j) {
+            const uint col = colBase + lx * 4u + j;
+            if (col < params.N) c[r * params.N + col] = acc[i][j];
+        }
+    }
+}

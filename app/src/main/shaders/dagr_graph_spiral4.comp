@@ -1,0 +1,168 @@
+#version 450
+
+// DAGr event-graph construction. One lane per event; each lane walks a square spiral over
+// a per-pixel event queue and writes its own incoming edges. Port of
+// dagr/src/dagr/graph/ev_graph.cu::fill_edges_cuda_kernel.
+//
+// No atomics and no cross-lane communication: lane i owns exactly the slot range
+// [i*maxNeighbors, i*maxNeighbors + maxNeighbors) of both edge rows, so the write pattern
+// is conflict-free by construction. That also means the OUTPUT IS ALREADY A CSR KEYED BY
+// DESTINATION -- every edge in lane i's range has dst == i -- which is why the spline pass
+// downstream needs neither a sort nor a float scatter-add (the codebase has no float
+// atomic anywhere, so a scatter formulation would have had nothing to build on).
+//
+// Faithfulness notes, each of which silently changes the graph if dropped:
+//   * causality is by INSERTION INDEX (indices[i] > idx), never by timestamp compare;
+//     equal timestamps are common and a timestamp test would admit mutual edges;
+//   * the neighbourhood is the full square (2r+1)^2 -- there is no Euclidean test upstream;
+//   * upstream truncates the radius with `int radius_int = radius`, so a fractional radius
+//     shrinks the window; radiusInt is passed in already truncated by the host;
+//   * the self edge (i, i) is written FIRST and unconditionally, and it coexists with the
+//     conv's separate root weight -- a node's own feature is therefore applied twice
+//     through two different matrices. Removing either is a plausible-looking error.
+//   * out-of-FOV and empty-queue both BREAK the queue loop (not continue); only the
+//     delta-t rejection continues.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// (N, 3) int: x, y, t_us -- denormalised, exactly what denormalize_pos() produces.
+layout(set = 0, binding = 0, std430) readonly buffer Pos {
+    int pos[];
+};
+
+// (N,) int: monotonically increasing global event index. Single-window: identity.
+layout(set = 0, binding = 1, std430) readonly buffer Indices {
+    int indices[];
+};
+
+// (N,) int: t_us per event, addressed by (index - minIndex).
+layout(set = 0, binding = 2, std430) readonly buffer AllTimestamps {
+    int allTimestamps[];
+};
+
+// (Q, H, W) int -- PLANE-MAJOR, as upstream stores it, newest at q = 0. Host-built, filled
+// BEFORE the search, so an event sees its own index and later ones and rejects them
+// causally.
+//
+// The layout was briefly made pixel-major ((H, W, Q), 2026-09-05) on the argument that a
+// pixel's depths should be contiguous. Measured on device it was 45-58% SLOWER: the spiral
+// reads the q = 0 slot of 81 NEIGHBOURING pixels, and in the plane layout nine of those sit
+// in one 36-byte run of a single cache line, while the average pixel holds under two events
+// so deeper planes are rarely touched at all. Pixel-major spread those 81 first slots 512
+// bytes apart. Upstream's layout is the right one for this scan; what was worth keeping
+// from the experiment is the per-pixel count below.
+layout(set = 0, binding = 3, std430) readonly buffer EventQueue {
+    int eventQueue[];
+};
+
+// (H*W,) uint: how many slots of each pixel's queue are filled. Bounds the scan in place of
+// the -1 sentinel, so the host clears 275 KB of counts per window instead of filling the
+// 35 MB queue. Slots past a pixel's count are stale and never read. Reading the count costs
+// one contiguous fetch per spiral cell, the same locality as the q = 0 plane it replaces.
+layout(set = 0, binding = 6, std430) readonly buffer QueueCounts {
+    uint queueCounts[];
+};
+
+// (2, N*maxNeighbors) int, pre-filled with -1 by the host. Row 0 = src, row 1 = dst.
+layout(set = 0, binding = 4, std430) writeonly buffer Edges {
+    int edges[];
+};
+
+// (N,) uint: how many slots lane i actually filled. Not in upstream (it drops the count);
+// the host needs it to compact without scanning for the -1 sentinel.
+layout(set = 0, binding = 5, std430) writeonly buffer NeighborCounts {
+    uint neighborCounts[];
+};
+
+layout(push_constant) uniform Constants {
+    uint eventCount;      // N
+    uint queueDepth;      // Q
+    uint height;          // H
+    uint width;           // W
+    uint radiusInt;       // already truncated host-side, matches `int radius_int = radius`
+    uint deltaTus;        // delta_t_us
+    uint maxNeighbors;    // K_n
+    uint minIndex;        // 0 for a single window
+    uint edgeStride;      // row stride of `edges` = N * maxNeighbors
+    uint baseNode;
+} pc;
+
+// Radius-4 integer spiral in legacy visitation order. No float arithmetic.
+const ivec2 spiral4[81] = ivec2[81](
+    ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1), ivec2(-1, 1), ivec2(-1, 0), ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1),
+    ivec2(2, -1), ivec2(2, 0), ivec2(2, 1), ivec2(2, 2), ivec2(1, 2), ivec2(0, 2), ivec2(-1, 2), ivec2(-2, 2), ivec2(-2, 1),
+    ivec2(-2, 0), ivec2(-2, -1), ivec2(-2, -2), ivec2(-1, -2), ivec2(0, -2), ivec2(1, -2), ivec2(2, -2), ivec2(3, -2), ivec2(3, -1),
+    ivec2(3, 0), ivec2(3, 1), ivec2(3, 2), ivec2(3, 3), ivec2(2, 3), ivec2(1, 3), ivec2(0, 3), ivec2(-1, 3), ivec2(-2, 3),
+    ivec2(-3, 3), ivec2(-3, 2), ivec2(-3, 1), ivec2(-3, 0), ivec2(-3, -1), ivec2(-3, -2), ivec2(-3, -3), ivec2(-2, -3), ivec2(-1, -3),
+    ivec2(0, -3), ivec2(1, -3), ivec2(2, -3), ivec2(3, -3), ivec2(4, -3), ivec2(4, -2), ivec2(4, -1), ivec2(4, 0), ivec2(4, 1),
+    ivec2(4, 2), ivec2(4, 3), ivec2(4, 4), ivec2(3, 4), ivec2(2, 4), ivec2(1, 4), ivec2(0, 4), ivec2(-1, 4), ivec2(-2, 4),
+    ivec2(-3, 4), ivec2(-4, 4), ivec2(-4, 3), ivec2(-4, 2), ivec2(-4, 1), ivec2(-4, 0), ivec2(-4, -1), ivec2(-4, -2), ivec2(-4, -3),
+    ivec2(-4, -4), ivec2(-3, -4), ivec2(-2, -4), ivec2(-1, -4), ivec2(0, -4), ivec2(1, -4), ivec2(2, -4), ivec2(3, -4), ivec2(4, -4)
+);
+
+void main() {
+    uint e = pc.baseNode + gl_GlobalInvocationID.x;
+    if (e >= pc.eventCount) {
+        return;
+    }
+
+    uint offset = e * pc.maxNeighbors;
+    int selfIdx = indices[e] - int(pc.minIndex);
+
+    // self edge first, unconditionally
+    edges[offset + 0u] = selfIdx;
+    edges[pc.edgeStride + offset + 0u] = selfIdx;
+    uint numNeighbors = 1u;
+
+    int x = pos[3u * e + 0u];
+    int y = pos[3u * e + 1u];
+    int tEvent = pos[3u * e + 2u];
+
+    // The engine selects this pipeline ONLY for radiusInt == 4. Every offset is the
+    // exact legacy state-machine visit, including the centre; the queue/edge code below
+    // is unchanged. Other radii always use dagr_graph.comp.
+    const uint cells = 81u;
+
+    for (uint i = 0u; i < cells; i++) {
+        if (numNeighbors >= pc.maxNeighbors) {
+            break;
+        }
+
+        int xn = x + spiral4[i].x;
+        int yn = y + spiral4[i].y;
+
+        // FOV guard. Upstream places this INSIDE the queue loop and breaks out of it, so
+        // an out-of-FOV cell contributes nothing and the spiral still advances.
+        if (xn >= 0 && yn >= 0 && xn < int(pc.width) && yn < int(pc.height)) {
+            uint cell = uint(yn) * pc.width + uint(xn);
+            uint filled = min(queueCounts[cell], pc.queueDepth);
+            uint plane = pc.height * pc.width;
+            for (uint q = 0u; q < filled; q++) {
+                int idx = eventQueue[cell + plane * q];
+
+                // Upstream breaks at the first -1 (queue is newest-first, nothing older
+                // follows); the count bound makes this unreachable, kept as the guard.
+                if (idx < int(pc.minIndex)) {
+                    break;
+                }
+
+                if (indices[e] > idx) {
+                    int tNeighbor = allTimestamps[idx - int(pc.minIndex)];
+                    int dt = tEvent - tNeighbor;
+                    if (dt > int(pc.deltaTus)) {
+                        continue;
+                    }
+                    edges[offset + numNeighbors] = idx - int(pc.minIndex);
+                    edges[pc.edgeStride + offset + numNeighbors] = selfIdx;
+                    numNeighbors++;
+                    if (numNeighbors >= pc.maxNeighbors) {
+                        break;
+                    }
+                }
+            }
+        }
+
+    }
+
+    neighborCounts[e] = numNeighbors;
+}

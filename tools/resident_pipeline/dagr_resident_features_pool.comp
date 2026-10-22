@@ -1,0 +1,68 @@
+#version 450
+
+// Geometry and feature passes consume the SAME retained member list. The feature
+// arithmetic is dagr_pool_reduce.comp's max / compensated mean, independently for
+// the event and sampled-image columns. Coordinates are copied as uint bits.
+layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Event { float eventX[]; };
+layout(set=0,binding=1,std430) readonly buffer Image { float imageX[]; };
+layout(set=0,binding=2,std430) readonly buffer Members { uint members[]; };
+layout(set=0,binding=3,std430) readonly buffer Bases { uint bases[]; };
+layout(set=0,binding=4,std430) readonly buffer Counts { uint counts[]; };
+layout(set=0,binding=5,std430) readonly buffer Positions { uint positions[]; };
+layout(set=0,binding=6,std430) writeonly buffer Output { uint outputX[]; };
+layout(set=0,binding=7,std430) buffer Error { uint errors[]; };
+layout(push_constant) uniform Push {
+    uint clusters;
+    uint inputNodes;
+    uint eventChannels;
+    uint imageChannels;
+    uint outputStride;
+    uint groupsPerRow;
+    uint mean;
+    uint errorBit;
+} pc;
+
+float sampleValue(uint member,uint channel) {
+    if(member>=pc.inputNodes) { atomicOr(errors[0],pc.errorBit); return 0.0; }
+    float v=channel<pc.eventChannels ? eventX[member*pc.eventChannels+channel]
+        : imageX[member*pc.imageChannels+channel-pc.eventChannels];
+    if(isnan(v)||isinf(v)) atomicOr(errors[0],pc.errorBit);
+    return v;
+}
+void main() {
+    uint cluster=gl_WorkGroupID.y*pc.groupsPerRow+gl_WorkGroupID.x;
+    if(cluster>=pc.clusters) return;
+    uint base=bases[cluster],n=counts[cluster];
+    if(n==0u||base>pc.inputNodes||n>pc.inputNodes-base) {
+        atomicOr(errors[0],pc.errorBit); return;
+    }
+    uint channels=pc.eventChannels+pc.imageChannels;
+    for(uint ch=gl_LocalInvocationID.x;ch<channels;ch+=64u) {
+        float value;
+        if(pc.mean==0u) {
+            float m=-3.402823466e+38;
+            for(uint k=0u;k<n;++k) m=max(m,sampleValue(members[base+k],ch));
+            value=m;
+        } else {
+            precise float acc=0.0;
+            precise float comp=0.0;
+            for(uint k=0u;k<n;++k) {
+                precise float y=sampleValue(members[base+k],ch)-comp;
+                precise float t=acc+y;
+                comp=(t-acc)-y;
+                acc=t;
+            }
+            precise float average=acc/float(n);
+            value=average;
+        }
+        if(isnan(value)||isinf(value)) atomicOr(errors[0],pc.errorBit);
+        outputX[cluster*pc.outputStride+ch]=floatBitsToUint(value);
+    }
+    if(gl_LocalInvocationID.x<2u) {
+        uint d=gl_LocalInvocationID.x;
+        uint bits=positions[3u*cluster+d];
+        if((bits&0x7f800000u)==0x7f800000u) atomicOr(errors[0],pc.errorBit);
+        outputX[cluster*pc.outputStride+channels+d]=bits;
+    }
+}

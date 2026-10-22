@@ -1,0 +1,168 @@
+{
+ "seq": "zurich_city_13_b",
+ "index": 40,
+ "num_us": 50000,
+ "n_nodes": 512,
+ "n_edges": 1219,
+ "in_channels": 19,
+ "out_channels": 16,
+ "kernel_size": 5,
+ "degree": 1,
+ "dim": 2,
+ "aggr": "sum",
+ "is_open_spline": [
+  1,
+  1
+ ],
+ "height": 215,
+ "width": 320,
+ "radius": 0.01,
+ "max_neighbors": 16,
+ "basis_vs_lut_max_abs_diff": 3.993511199951172e-06,
+ "streams": {
+  "00_x_in": {
+   "shape": [
+    512,
+    19
+   ],
+   "dtype": "float32",
+   "sha256_16": "b718385a9a2d6df8",
+   "bytes": 38912,
+   "note": "\u8282\u70b9\u7279\u5f81 (N,Cin)"
+  },
+  "00_pos": {
+   "shape": [
+    512,
+    3
+   ],
+   "dtype": "float32",
+   "sha256_16": "b5d56d87923bbe23",
+   "bytes": 6144,
+   "note": "\u5f52\u4e00\u5316\u4f4d\u7f6e (N,3) x,y,t"
+  },
+  "01_edge_index": {
+   "shape": [
+    2,
+    1219
+   ],
+   "dtype": "int32",
+   "sha256_16": "7af27005cb5113b0",
+   "bytes": 9752,
+   "note": "(2,E) src,dst \u2014 \u7531 ev_graph.cu \u87ba\u65cb\u6838\u4ea7\u51fa"
+  },
+  "02_edge_attr": {
+   "shape": [
+    1219,
+    2
+   ],
+   "dtype": "float32",
+   "sha256_16": "d36c4eacffded9b4",
+   "bytes": 9752,
+   "note": "Cartesian(norm,max_value) \u540e clamp[0,1] \u7684 (E,2)"
+  },
+  "03_basis_index": {
+   "shape": [
+    1219,
+    4
+   ],
+   "dtype": "int32",
+   "sha256_16": "73872492d0d9202e",
+   "bytes": 19504,
+   "note": "(E,4) \u6bcf\u8fb9 4 \u4e2a\u57fa\u51fd\u6570\u5728 weight \u7b2c 0 \u7ef4\u7684\u4e0b\u6807"
+  },
+  "03_basis_weight": {
+   "shape": [
+    1219,
+    4
+   ],
+   "dtype": "float32",
+   "sha256_16": "08fa2ba37793e227",
+   "bytes": 19504,
+   "note": "(E,4) \u5bf9\u5e94\u7684\u53cc\u7ebf\u6027\u6743\u91cd,\u884c\u548c\u4e3a 1"
+  },
+  "04_message": {
+   "shape": [
+    1219,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "da828eba6b3292e4",
+   "bytes": 78016,
+   "note": "\u805a\u5408\u524d\u9010\u8fb9\u6d88\u606f (E,Cout)"
+  },
+  "05_aggregated": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "50a4e8ebc84a7463",
+   "bytes": 32768,
+   "note": "scatter-sum \u540e (N,Cout)"
+  },
+  "06_root_added": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "c5925a71600eeb64",
+   "bytes": 32768,
+   "note": "\u52a0 root \u7ebf\u6027(self weight)\u540e = \u5b98\u65b9 conv \u8f93\u51fa"
+  },
+  "06_conv_official": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "af23ffe99020a8a9",
+   "bytes": 32768,
+   "note": "\u5b98\u65b9 LUT \u8def\u5f84\u7684 conv \u8f93\u51fa,\u7528\u4e8e\u4ea4\u53c9\u6838\u5bf9"
+  },
+  "07_block_out": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "9c4e6f58783e9cc1",
+   "bytes": 32768,
+   "note": "\u7ecf BatchNorm + \u6fc0\u6d3b\u540e\u7684 block \u8f93\u51fa"
+  },
+  "W_spline": {
+   "shape": [
+    25,
+    19,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "9c0817ad067585bc",
+   "bytes": 30400,
+   "note": "\u6837\u6761\u6743\u91cd (K^2,Cin,Cout) \u2014 \u8bbe\u5907\u7aef\u5e38\u9a7b,\u66ff\u4ee3 LUT"
+  },
+  "W_root": {
+   "shape": [
+    16,
+    19
+   ],
+   "dtype": "float32",
+   "sha256_16": "3207115f943831b9",
+   "bytes": 1216,
+   "note": "root \u7ebf\u6027\u6743\u91cd (Cout,Cin)"
+  },
+  "BN_stats": {
+   "shape": [
+    4,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "baeccaac55576cb3",
+   "bytes": 256,
+   "note": "(4,Cout) running_mean/var/gamma/beta; eps \u89c1 manifest"
+  }
+ },
+ "bn_eps": 1e-05,
+ "activation": "relu",
+ "time_window": 1000000
+}

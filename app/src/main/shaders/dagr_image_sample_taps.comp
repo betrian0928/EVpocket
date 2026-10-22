@@ -1,0 +1,82 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+// Only this entry point requests round-to-nearest-even. The engine requires the
+// matching device property and extension before creating this shader module.
+// SPV_KHR_float_controls: capability RoundingModeRTE=4467, execution mode=4462.
+spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [4467], 4462, 32);
+
+// Experimental sampler: CPU prepareTaps supplies the original geometry and weights.
+// No texture filtering, coordinate normalization, FMA, or reassociation here.
+// CPU classifyArithmetic excludes every nonzero subnormal operand/intermediate;
+// other finite inputs use the original CPU loop directly into the same buffer.
+// Dispatch ceil(N*(eventChannels+imageChannels)/64) in the engine's usual 2D grid.
+// Caller validates shape products fit uint, plane matches the immutable CHW map,
+// and tap records came from prepareTaps for these same positions and geometry.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer EventInput {
+    uint eventBits[];             // [N,eventChannels], copied without FP arithmetic
+};
+layout(set = 0, binding = 1, std430) readonly buffer ImageInput {
+    float feature[];              // [imageChannels,featureHeight,featureWidth]
+};
+struct TapRecord { ivec4 pixel; vec4 weight; };
+layout(set = 0, binding = 2, std430) readonly buffer Taps {
+    TapRecord taps[];             // CPU ABI: 32 bytes/node, NW/NE/SW/SE
+};
+layout(set = 0, binding = 3, std430) writeonly buffer PoolInput {
+    uint outputBits[];            // [N,eventChannels+imageChannels], interpreted as fp32
+};
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint eventChannels;
+    uint imageChannels;
+    uint plane;
+    uint groupsPerRow;
+    uint baseNode;
+} pc;
+
+void main() {
+    uint index = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                     gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    uint stride = pc.eventChannels + pc.imageChannels;
+    index += pc.baseNode * stride;
+    if (index >= pc.nodeCount * stride) return;
+    uint node = index / stride;
+    uint column = index % stride;
+    if (column < pc.eventChannels) {
+        outputBits[index] = eventBits[node * pc.eventChannels + column];
+        return;
+    }
+    uint base = (column - pc.eventChannels) * pc.plane;
+    TapRecord t = taps[node];
+    precise float value = 0.0;
+    if (t.pixel.x >= 0) {
+        precise float product = feature[base + uint(t.pixel.x)] * t.weight.x;
+        value = value + product;
+    }
+    if (t.pixel.y >= 0) {
+        precise float product = feature[base + uint(t.pixel.y)] * t.weight.y;
+        value = value + product;
+    }
+    if (t.pixel.z >= 0) {
+        precise float product = feature[base + uint(t.pixel.z)] * t.weight.z;
+        value = value + product;
+    }
+    if (t.pixel.w >= 0) {
+        precise float product = feature[base + uint(t.pixel.w)] * t.weight.w;
+        value = value + product;
+    }
+    // The CPU oracle accumulates from +0. Under round-to-nearest, its zero result
+    // is always +0: adding -0 to the initial +0 gives +0, and cancellation of
+    // finite nonzero fp32 values gives +0. With gradual underflow, their exact sum
+    // (the CPU reference model) is an integer
+    // multiple of the minimum subnormal, so addition cannot underflow it to -0.
+    // Adreno may elide that initial addition despite NoContraction. Restore only
+    // the sign of an exact zero encoding; retain every nonzero bit, including
+    // values. The arithmetic guard excludes subnormals from this image branch;
+    // event columns took the raw-copy branch above and are untouched.
+    uint valueBits = floatBitsToUint(value);
+    outputBits[index] = (valueBits & 0x7fffffffu) == 0u ? 0u : valueBits;
+}

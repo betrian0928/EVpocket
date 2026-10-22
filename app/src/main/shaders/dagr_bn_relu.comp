@@ -1,0 +1,50 @@
+#version 450
+
+// BatchNorm (eval mode) followed by ReLU, elementwise over (nodeCount, channels).
+//
+// EVAL mode: the running statistics, not batch statistics. The exported BN stream is four
+// rows -- running_mean, running_var, gamma, beta -- in that order, and the transform is
+//     y = gamma * (x - mean) / sqrt(var + eps) + beta
+// A port that recomputes mean and variance from the window would be doing training-time
+// BatchNorm and would drift with the input.
+//
+// The activation is relu, taken from args.activation. ConvBlock's own default is elu, so
+// reading the class rather than the config gives the wrong nonlinearity.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodeIn {
+    float nodeIn[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer BnStats {
+    float bnStats[];          // (4, channels): mean, var, gamma, beta
+};
+
+layout(set = 0, binding = 2, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint channels;
+    uint epsBits;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint index = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                     gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    uint total = pc.nodeCount * pc.channels;
+    if (index >= total) {
+        return;
+    }
+    uint c = index % pc.channels;
+    float eps = uintBitsToFloat(pc.epsBits);
+    float mean = bnStats[c];
+    float var = bnStats[pc.channels + c];
+    float gamma = bnStats[2u * pc.channels + c];
+    float beta = bnStats[3u * pc.channels + c];
+    float y = (nodeIn[index] - mean) * inversesqrt(var + eps) * gamma + beta;
+    nodeOut[index] = max(y, 0.0);
+}

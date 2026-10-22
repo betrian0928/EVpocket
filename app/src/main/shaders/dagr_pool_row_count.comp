@@ -1,0 +1,37 @@
+#version 450
+
+// Pooling K7: how many distinct destinations each source cluster kept.
+//
+// Counting per ROW rather than per bitmap word is what keeps the prefix sum small: the scan
+// that follows runs over clusterCount (1753) entries instead of over the 96k words of the
+// bitmap, so the single-workgroup scan stays adequate and no multi-level scan is needed.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Bitmap {
+    uint bitmap[];
+};
+
+layout(set = 0, binding = 1, std430) writeonly buffer RowCount {
+    uint rowCount[];
+};
+
+layout(push_constant) uniform Constants {
+    uint clusterCount;
+    uint wordsPerRow;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint row = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                   gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (row >= pc.clusterCount) {
+        return;
+    }
+    uint n = 0u;
+    uint base = row * pc.wordsPerRow;
+    for (uint w = 0u; w < pc.wordsPerRow; w++) {
+        n += uint(bitCount(bitmap[base + w]));
+    }
+    rowCount[row] = n;
+}

@@ -1,0 +1,101 @@
+#version 450
+
+// Pooling K1: node -> raw voxel id, and mark that voxel occupied.
+//
+// Mirrors torch_cluster.grid_cluster(pos4, size, start, end) with pos4 = [x, y, t, batch].
+//
+// Two semantics that must be copied exactly, neither of which fails loudly:
+//
+// 1. THE DIVISION MUST BE fp32. Upstream divides in the tensor's own dtype, and
+//    0.375 / 0.017857 is exactly 21.0 in fp32 but 20.999... in fp64. Measured on desktop:
+//    switching to fp64 moved 25 of 4096 nodes into a different voxel and changed the
+//    cluster count from 911 to 908 -- a different graph, produced by being more accurate.
+//    A shader is fp32 by default; this note is for whoever later "improves" the precision.
+//
+// 2. DO NOT CLAMP THE VOXEL INDEX back into the declared range. end = 0.9999999 makes
+//    num_t = 1, but the pooled t coordinate reaches exactly 1.0 (measured at pool2 and
+//    pool3 input), so c_t = 1 and the raw id runs past prod(num_voxels): 612 against 560
+//    at pool2, 152 against 140 at pool3. Clamping would merge voxels upstream keeps apart.
+//    The occupancy table is instead sized from the positions' own bound,
+//    floor(1.0 / size_d), computed on the host; an id past it is an error, not a wrap.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodePos {
+    float nodePos[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodeBatch {
+    int nodeBatch[];
+};
+
+layout(set = 0, binding = 2, std430) writeonly buffer ClusterRaw {
+    uint clusterRaw[];
+};
+
+layout(set = 0, binding = 3, std430) buffer Occupancy {
+    uint occupancy[];
+};
+
+layout(set = 0, binding = 4, std430) buffer ErrorFlag {
+    uint errorFlag[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint capacity;        // occupancy length: 1 + sum_d floor(1/size_d) * stride_d
+    uint sizeXBits;       // voxel_size, passed as float bits
+    uint sizeYBits;
+    uint sizeTBits;
+    uint sizeBBits;
+    uint strideX;         // mixed-radix strides, dimension 0 is the fastest axis
+    uint strideY;
+    uint strideT;
+    uint strideB;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint node = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                    gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (node >= pc.nodeCount) {
+        return;
+    }
+
+    // start is always [0,0,0,0] -- an upstream constant buffer -- so it is not a push value.
+    vec4 p = vec4(nodePos[3u * node + 0u], nodePos[3u * node + 1u], nodePos[3u * node + 2u],
+                  float(nodeBatch[node]));
+    vec4 size = vec4(uintBitsToFloat(pc.sizeXBits), uintBitsToFloat(pc.sizeYBits),
+                     uintBitsToFloat(pc.sizeTBits), uintBitsToFloat(pc.sizeBBits));
+    // Qualcomm's driver otherwise strength-reduces this vector division to a reciprocal
+    // multiply.  That is a legal fast-math transform, but it moves boundary values such as
+    // 0.375 / float32(1/56) down by one voxel.  `precise` maps to SPIR-V NoContraction,
+    // which also disables AllowRecip and preserves torch_cluster's float32 division.
+    precise vec4 quotient = p / size;
+    // Some Adreno releases still apply AllowRecip despite NoContraction.  One
+    // quotient/remainder refinement recovers the correctly-rounded fp32 division without
+    // nudging legitimate values that merely happen to lie close to a voxel boundary.
+    precise vec4 residual = fma(-quotient, size, p);
+    quotient = quotient + residual / size;
+    // A rejected node still needs a valid cluster id. The whole layer is now recorded into
+    // one command buffer, so the host no longer sees the error flag before the later kernels
+    // run, and pool_inv would otherwise index voxelNewId with a stale value. Voxel 0's
+    // exclusive prefix is always 0, so the fallback is in range whatever the occupancy is;
+    // the flagged run is discarded by the host anyway.
+    ivec4 c = ivec4(floor(quotient));
+    if (any(lessThan(c, ivec4(0)))) {
+        clusterRaw[node] = 0u;
+        atomicMax(errorFlag[0], 1u);
+        return;
+    }
+
+    uint raw = uint(c.x) * pc.strideX + uint(c.y) * pc.strideY +
+               uint(c.z) * pc.strideT + uint(c.w) * pc.strideB;
+    if (raw >= pc.capacity) {
+        clusterRaw[node] = 0u;
+        atomicMax(errorFlag[0], 2u);
+        return;
+    }
+    clusterRaw[node] = raw;
+    atomicMax(occupancy[raw], 1u);   // idempotent; an integer atomic, which core Vulkan has
+}

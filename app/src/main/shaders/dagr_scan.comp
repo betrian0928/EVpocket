@@ -1,0 +1,65 @@
+#version 450
+
+// A general exclusive prefix sum in one workgroup. Pooling uses it three times: voxel
+// occupancy -> new cluster id, per-cluster counts -> member-list base, per-row edge counts
+// -> output base.
+//
+// One workgroup is enough because those three lengths are the occupancy capacity (6776 at
+// pool1), the cluster count (1753) and the row count (the same 1753) -- thousands, not
+// millions, so a single group loops a few dozen times. A multi-level scan exists for the
+// million-element case; here it would only be another kernel to get wrong.
+//
+// The ORDER is the semantics, not an implementation detail: scanning the occupancy bits in
+// raw-voxel-id order numbers the clusters exactly as unique(sorted=True) does. That is why
+// this pipeline needs no sort anywhere.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer ValuesIn {
+    uint valuesIn[];
+};
+
+layout(set = 0, binding = 1, std430) writeonly buffer ValuesOut {
+    uint valuesOut[];
+};
+
+layout(set = 0, binding = 2, std430) writeonly buffer Total {
+    uint total[];
+};
+
+layout(push_constant) uniform Constants {
+    uint count;
+    // Which word of the total buffer receives the sum. Pooling records its three scans into
+    // ONE command buffer, so they must not overwrite each other's total.
+    uint totalSlot;
+} pc;
+
+shared uint sdata[256];
+
+void main() {
+    uint lid = gl_LocalInvocationID.x;
+    uint running = 0u;
+    // Every loop bound below depends only on push constants, so all invocations take the
+    // same trip count and the barriers are reached uniformly.
+    for (uint base = 0u; base < pc.count; base += 256u) {
+        uint i = base + lid;
+        uint v = (i < pc.count) ? valuesIn[i] : 0u;
+        sdata[lid] = v;
+        barrier();
+        for (uint off = 1u; off < 256u; off <<= 1) {
+            uint t = (lid >= off) ? sdata[lid - off] : 0u;
+            barrier();
+            sdata[lid] = sdata[lid] + t;
+            barrier();
+        }
+        if (i < pc.count) {
+            valuesOut[i] = running + sdata[lid] - v;   // inclusive -> exclusive
+        }
+        barrier();
+        running += sdata[255];
+        barrier();                                     // sdata[255] read before it is reused
+    }
+    if (lid == 0u) {
+        total[pc.totalSlot] = running;
+    }
+}

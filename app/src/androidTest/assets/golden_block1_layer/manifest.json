@@ -1,0 +1,27 @@
+{
+ "index": 40,
+ "num_us": 50000,
+ "height": 215,
+ "width": 320,
+ "n_nodes": 114696,
+ "n_edges": 1730235,
+ "kernel_size": 5,
+ "bn_eps": 1e-05,
+ "activation": "relu",
+ "source": "official dagr_s_50 forward pass",
+ "sim_derived": false,
+ "note": "17_block_out is the LAYER output. It is NOT golden_block1's 07_block_out, which is ReLU(BN1(conv1)) -- the first ConvBlock only; the two differ by 8.8e-01 relative. Inputs (00_x_in, 00_pos) are shared with golden_block1 and are not duplicated here.",
+ "layer": "backbone.conv_block1 (the whole residual Layer: conv1->BN1->ReLU->conv2->BN2 + skip Linear->BN_skip, ReLU)",
+ "inputs_from": "golden_block1",
+ "streams": {
+  "17_block_out": {
+   "shape": [
+    114696,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "becefa839404e15c",
+   "bytes": 7340544
+  }
+ }
+}

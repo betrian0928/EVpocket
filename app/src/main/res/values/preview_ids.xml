@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="previewControlSheet" />
+    <item type="id" name="btnPreviewDrawer" />
+    <item type="id" name="btnPreviewControls" />
+    <item type="id" name="btnPreviewCapture" />
+    <item type="id" name="btnPreviewData" />
+    <item type="id" name="btnPreviewCollapse" />
+</resources>

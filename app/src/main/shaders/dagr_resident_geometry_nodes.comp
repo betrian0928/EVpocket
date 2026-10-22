@@ -1,0 +1,100 @@
+#version 450
+
+// Geometry-only pool stages. The same member list is retained for the later
+// feature reduction. No feature tensor is read by this entry point.
+layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer InputPositions { float inputPos[]; };
+layout(set=0,binding=1,std430) readonly buffer InputMeta { uint inputMeta[]; };
+layout(set=0,binding=2,std430) buffer Raw { uint raw[]; };
+layout(set=0,binding=3,std430) buffer Occupancy { uint occupancy[]; };
+layout(set=0,binding=4,std430) readonly buffer NewId { uint newId[]; };
+layout(set=0,binding=5,std430) buffer Inverse { uint inv[]; };
+layout(set=0,binding=6,std430) buffer Counts { uint counts[]; };
+layout(set=0,binding=7,std430) readonly buffer Bases { uint bases[]; };
+layout(set=0,binding=8,std430) buffer Fill { uint fills[]; };
+layout(set=0,binding=9,std430) buffer Members { uint members[]; };
+layout(set=0,binding=10,std430) writeonly buffer OutputPositions { float outputPos[]; };
+// [clusterCount, memberTotal, edgeCount, error]. Three independent scans write
+// words 0..2; only errors write word 3.
+layout(set=0,binding=11,std430) buffer Meta { uint meta[]; };
+layout(push_constant) uniform Constants {
+    uint mode; // 0 assign, 1 inverse/count, 2 members, 3 position reduce
+    uint inputCapacity;
+    uint clusterCapacity;
+    uint voxelCapacity;
+    uint sizeXBits; uint sizeYBits; uint sizeTBits; uint sizeBBits;
+    uint strideX; uint strideY; uint strideT; uint strideB;
+    uint whInvXBits; uint whInvYBits;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint n=inputMeta[0];
+    if(inputMeta[3]!=0u) { if(gl_LocalInvocationIndex==0u) atomicMax(meta[3],8u); return; }
+    if(n>pc.inputCapacity) { if(gl_LocalInvocationIndex==0u) atomicMax(meta[3],4u); return; }
+    uint group=gl_WorkGroupID.y*pc.groupsPerRow+gl_WorkGroupID.x;
+    uint node=group*64u+gl_LocalInvocationID.x;
+    if(pc.mode==0u) {
+        if(node>=n) return;
+        vec4 p=vec4(inputPos[3u*node],inputPos[3u*node+1u],inputPos[3u*node+2u],0.0);
+        vec4 size=vec4(uintBitsToFloat(pc.sizeXBits),uintBitsToFloat(pc.sizeYBits),
+                       uintBitsToFloat(pc.sizeTBits),uintBitsToFloat(pc.sizeBBits));
+        // Keep the exact reference division/refinement sequence. Batch is zero
+        // throughout this single-stream native-owned network.
+        precise vec4 quotient=p/size;
+        precise vec4 residual=fma(-quotient,size,p);
+        quotient=quotient+residual/size;
+        if(any(isnan(quotient)) || any(isinf(quotient)) || any(lessThan(quotient,vec4(0.0)))) {
+            raw[node]=0u; atomicMax(meta[3],1u); return;
+        }
+        ivec4 c=ivec4(floor(quotient));
+        uint key=uint(c.x)*pc.strideX+uint(c.y)*pc.strideY+
+                 uint(c.z)*pc.strideT+uint(c.w)*pc.strideB;
+        if(key>=pc.voxelCapacity) { raw[node]=0u; atomicMax(meta[3],2u); return; }
+        raw[node]=key; atomicMax(occupancy[key],1u);
+        return;
+    }
+    // Keep subsequent accesses safe even when a preceding stage set an error.
+    // Do not non-atomically read our error word while another invocation could
+    // atomically set it in this same dispatch; the host rejects the whole plan.
+    if(meta[0]>pc.clusterCapacity) { if(gl_LocalInvocationIndex==0u) atomicMax(meta[3],4u); return; }
+    if(pc.mode==1u) {
+        if(node>=n) return;
+        uint c=newId[raw[node]];
+        if(c>=pc.clusterCapacity || c>=meta[0]) { inv[node]=0u; atomicMax(meta[3],4u); return; }
+        inv[node]=c; atomicAdd(counts[c],1u); return;
+    }
+    if(pc.mode==2u) {
+        if(node>=n) return;
+        uint c=inv[node];
+        if(c>=meta[0]) { atomicMax(meta[3],4u); return; }
+        uint offset=atomicAdd(fills[c],1u);
+        uint slot=bases[c]+offset;
+        if(offset>=counts[c] || slot>=n || slot>=pc.inputCapacity) { atomicMax(meta[3],5u); return; }
+        members[slot]=node; return;
+    }
+    if(pc.mode==3u) {
+        uint c=group;
+        uint d=gl_LocalInvocationID.x;
+        if(c>=meta[0] || d>=3u) return;
+        uint base=bases[c], count=counts[c];
+        if(count==0u || base>n || count>n-base) { atomicMax(meta[3],5u); return; }
+        precise float acc=0.0;
+        precise float comp=0.0;
+        for(uint k=0u;k<count;++k) {
+            uint member=members[base+k];
+            if(member>=n) { atomicMax(meta[3],5u); return; }
+            precise float y=inputPos[3u*member+d]-comp;
+            precise float t=acc+y;
+            comp=(t-acc)-y;
+            acc=t;
+        }
+        precise float mean=acc/float(count);
+        if(d<2u) {
+            float whInv=d==0u?uintBitsToFloat(pc.whInvXBits):uintBitsToFloat(pc.whInvYBits);
+            precise float scaled=(mean+1e-5)/whInv;
+            mean=floor(scaled)*whInv;
+        }
+        outputPos[3u*c+d]=mean;
+    }
+}

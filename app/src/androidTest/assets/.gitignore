@@ -1,0 +1,5 @@
+# All DAGr golden bundles are tracked, including the 17 MB full-window golden_block1:
+# the three full-window tests (fullWindowBlockMatchesDesktopWhenPresent,
+# fusedSubmitMatchesSeparateSubmitsBitForBit, poolAtFullWindowScale) skip without it, and
+# a checkout on another machine has no other way to get it. Largest single file is 8.7 MB.
+# Regenerable with paf/export_golden.py in the aegnn-master repo if it ever has to go.

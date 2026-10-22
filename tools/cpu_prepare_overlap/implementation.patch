@@ -1,0 +1,195 @@
+--- a/app/src/main/cpp/dagr_engine.cpp
++++ b/app/src/main/cpp/dagr_engine.cpp
+@@ -45,6 +45,7 @@
+ #include <time.h>
+ 
+ #include "dagr_image_gpu_prepare.h"
++#include "dagr_pool_prepare_ahead.h"
+ #include "dagr_pool_arithmetic_vectorized.h"
+ #include "dagr_finite_validation.h"
+ #include "dagr_pool_output_regions.h"
+@@ -2395,6 +2396,7 @@
+      * descriptor rewrite needs no synchronization.
+      */
+     void selectSlot(int32_t id) {
++        poolPrepareAhead_.clear();
+         residentBlockFiniteWitness_ = false; residentBlockNodes_ = 0;
+         ++selectSlotCalls_;
+         ScopedHostTimer timer{selectSlotNs_};
+@@ -2598,6 +2600,39 @@
+     }
+     void setResidentPoolEvents(bool enabled) { residentPoolEvents_ = enabled; }
+     void setValidatedPoolHandoff(bool enabled) { validatedPoolHandoff_ = enabled; }
++    void setPoolPrepareAheadMode(int mode) {
++        if (mode<0 || mode>2) throw std::runtime_error("invalid pool preparation schedule");
++        poolPrepareAhead_.clear(); poolPrepareAhead_.mode=mode;
++    }
++    void copyPoolPrepareAheadStats(jlong* out) const {
++        for (size_t i=0;i<10;++i) out[i]=poolPrepareAhead_.stats[i];
++    }
++    bool armPoolPrepareAhead(JNIEnv* env,jfloatArray feature,jfloatArray positions,
++                             int n,int channels,int height,int width) {
++        auto& a=poolPrepareAhead_; a.clear();
++        if (a.mode==0) return true;
++        if (n<=0 || n>150000 || channels<=0 || height<=0 || width<=0 ||
++            static_cast<int64_t>(channels)*height*width>std::numeric_limits<jsize>::max() ||
++            !feature || !positions || env->GetArrayLength(positions)!=3*n ||
++            env->GetArrayLength(feature)!=static_cast<int64_t>(channels)*height*width)
++            throw std::runtime_error("invalid pool preparation snapshots");
++        // Other algorithm candidates retain their original paths.
++        if (fusedPoolTapPrepare_ || vectorizedPoolTaps_ || poolTapCacheEnabled_ ||
++            vectorizedPoolArithmetic_ || nodeOut_.deviceLocal) return true;
++        try {
++            a.positions.resize(static_cast<size_t>(n)*3);
++            a.feature.resize(static_cast<size_t>(channels)*height*width);
++            a.taps.resize(n);
++        } catch (const std::bad_alloc&) { ++a.stats[4]; return true; }
++        env->GetFloatArrayRegion(positions,0,3*n,a.positions.data());
++        if (env->ExceptionCheck()) return false;
++        env->GetFloatArrayRegion(feature,0,static_cast<jsize>(a.feature.size()),a.feature.data());
++        if (env->ExceptionCheck()) return false;
++        a.nodes=n; a.slot=currentSlot_;
++        a.geometry=dagr_image_gpu::Geometry{height,width,215,320};
++        a.armed=true; ++a.stats[0]; return true;
++    }
++
+     void setVectorizedPoolTaps(bool enabled) { vectorizedPoolTaps_ = enabled; }
+     void setVectorizedPoolArithmetic(bool enabled) { vectorizedPoolArithmetic_ = enabled; }
+ 
+@@ -2959,7 +2994,14 @@
+         const auto tapsStart = std::chrono::steady_clock::now();
+         dagr_image_gpu::ArithmeticGuard arithmetic{};
+         dagr_image_gpu::PrepareStatus result;
+-        if (fusedPoolTapPrepare_) {
++        const bool preparedAhead = residentBlock1 && !fusedPoolTapPrepare_ && !vectorizedPoolTaps_ &&
++            !poolTapCacheEnabled_ && !vectorizedPoolArithmetic_ && poolPrepareAhead_.consume(
++                currentSlot_,poolImage_.geometry,nodeCount,positions,
++                static_cast<const float*>(poolImage_.feature.mapped),static_cast<size_t>(poolImageFeatureElements()),
++                static_cast<dagr_image_gpu::TapRecord*>(poolImage_.taps.mapped),arithmetic);
++        if (preparedAhead) {
++            result=dagr_image_gpu::PrepareStatus::ok;
++        } else if (fusedPoolTapPrepare_) {
+             const auto prepared = dagr_image_gpu::prepareTapsAndClassifyArithmetic(
+                 poolImage_.geometry, positions, 3ull * nodeCount, static_cast<int32_t>(nodeCount),
+                 static_cast<dagr_image_gpu::TapRecord*>(poolImage_.taps.mapped), maxPoolNodes_,
+@@ -2988,7 +3030,7 @@
+             static_cast<uint64_t>(nodeCount) * sizeof(dagr_image_gpu::TapRecord) + (useResidentGraph ? 0ull : 8ull * edgeStride));
+         if (&events != &poolImage_.events)
+             poolImageUploadBytes_ -= static_cast<int64_t>(nodeCount) * poolImage_.eventChannels * sizeof(float);
+-        if (!fusedPoolTapPrepare_) {
++        if (!fusedPoolTapPrepare_ && !preparedAhead) {
+         OptionalPoolPhase classify(detail, 18);
+         if (vectorizedPoolArithmetic_ && residentBlock1) {
+             ++followThroughUsage_[10];
+@@ -4027,8 +4069,10 @@
+         submit.commandBufferCount = 1;
+         submit.pCommandBuffers = &commandBuffer_;
+         requireVk(vkQueueSubmit(queue_, 1, &submit, fence_), "vkQueueSubmit");
++        poolPrepareAhead_.compute(2); // noexcept; private CPU snapshots only
+         requireVk(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX),
+                   "vkWaitForFences");
++        poolPrepareAhead_.compute(1); // Serial control: identical work after fence
+         blockTiming_.gpuCommandNs = readGpuNanos(0, 3);
+         graphTiming_.gpuCommandNs = readGpuNanos(0, 1);
+         splineTiming_.gpuCommandNs = readGpuNanos(1, 2);
+@@ -4762,6 +4806,7 @@
+     uint64_t followThroughUsage_[13]{};
+     bool residentPoolEvents_ = false;
+     bool validatedPoolHandoff_ = false;
++    DagrPoolPrepareAhead poolPrepareAhead_;
+     dagr_image_gpu::AxisTapCache poolTapCache_;
+     bool detailedPoolProfiling_ = false; // Profile only; disabled creates no new clock reads.
+     DetailedPoolProfile detailedPoolProfile_{};
+@@ -6213,3 +6258,23 @@
+         return JNI_FALSE;
+     }
+ }
++
++extern "C" JNIEXPORT jboolean JNICALL
++Java_com_example_handyevent_DagrGraphNative_setPoolPrepareAheadMode(JNIEnv*,jobject,jint mode) {
++    std::lock_guard<std::mutex> lock(g_mutex); g_lastError.clear();
++    try { if(!g_engine) return JNI_FALSE; g_engine->setPoolPrepareAheadMode(mode); return JNI_TRUE; }
++    catch(const std::exception& e) { g_lastError=e.what(); return JNI_FALSE; }
++}
++extern "C" JNIEXPORT jboolean JNICALL
++Java_com_example_handyevent_DagrGraphNative_armPoolPrepareAhead(JNIEnv* env,jobject,
++    jfloatArray feature,jfloatArray positions,jint n,jint channels,jint height,jint width) {
++    std::lock_guard<std::mutex> lock(g_mutex); g_lastError.clear();
++    try { if(!g_engine) return JNI_FALSE; return g_engine->armPoolPrepareAhead(env,feature,positions,n,channels,height,width)?JNI_TRUE:JNI_FALSE; }
++    catch(const std::exception& e) { g_lastError=e.what(); return JNI_FALSE; }
++}
++extern "C" JNIEXPORT jlongArray JNICALL
++Java_com_example_handyevent_DagrGraphNative_poolPrepareAheadStats(JNIEnv* env,jobject) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    jlong values[10]{}; if(g_engine) g_engine->copyPoolPrepareAheadStats(values);
++    jlongArray out=env->NewLongArray(10); if(out) env->SetLongArrayRegion(out,0,10,values); return out;
++}
+--- a/app/src/main/java/com/example/handyevent/DagrEventPipeline.kt
++++ b/app/src/main/java/com/example/handyevent/DagrEventPipeline.kt
+@@ -295,6 +295,7 @@
+         poolArithmeticVectorizedMode: Boolean = false,
+         deepPoolImageMode: Boolean = false,
+         block1PixelCacheMode: Boolean = false,
++        poolPrepareAheadMode: Int = 0,
+         observer: ((DagrEventStageOutput) -> Unit)? = null,
+     ): DagrEventResult {
+         check(!closed) { "DAGr event pipeline is closed" }
+@@ -326,6 +327,9 @@
+         native(DagrGraphNative.setVectorizedPoolTaps(poolTapVectorizedMode), "pool vector taps")
+         require(!poolArithmeticVectorizedMode || !fusedPoolTapPrepareMode)
+         native(DagrGraphNative.setVectorizedPoolArithmetic(poolArithmeticVectorizedMode), "pool vector arithmetic guard")
++        require(poolPrepareAheadMode in 0..2)
++        require(poolPrepareAheadMode == 0 || (nativeBlockInputMode && nativeBlockBridgeMode && poolImageMode && residentStages))
++        native(DagrGraphNative.setPoolPrepareAheadMode(poolPrepareAheadMode), "pool preparation schedule")
+         currentDetailedProfiling = detailedProfilingMode
+         currentDetailedKernelProfiling = detailedKernelProfilingMode
+         val start = System.nanoTime()
+@@ -342,7 +346,8 @@
+                 0, emptyList(), emptyList())
+ 
+             var graph = runBlock1(normalizedEventPos, polarity, rgb.features[0], imageGridCacheMode,
+-                blockOutputRegionMode, nativeBlockBridgeMode && poolImageMode, nativeBlockInputMode, fusedBlock1PrepareMode, specializedBlock1PrepareMode, block1PixelCacheMode)
++                blockOutputRegionMode, nativeBlockBridgeMode && poolImageMode, nativeBlockInputMode, fusedBlock1PrepareMode, specializedBlock1PrepareMode, block1PixelCacheMode,
++                if(poolPrepareAheadMode>0) rgb.features[1] else null)
+             emit("block1", graph)
+             val poolNodes = ArrayList<Int>(4)
+             val poolEdges = ArrayList<Int>(4)
+@@ -374,12 +379,13 @@
+             return DagrEventResult(heads, currentTimings.toList(), System.nanoTime() - start,
+                 observerNs, poolNodes, poolEdges, imageStats)
+         } finally {
++            DagrGraphNative.setPoolPrepareAheadMode(0)
+             currentObserver = null
+             running = false
+         }
+     }
+ 
+-    private fun runBlock1(pos: FloatArray, polarity: FloatArray, feature: DagrFeatureMap, cacheGrid: Boolean, outputRegions: Boolean, bridge: Boolean, directInput: Boolean, fusedPrepare: Boolean, specializedPrepare: Boolean, pixelCache: Boolean): Graph {
++    private fun runBlock1(pos: FloatArray, polarity: FloatArray, feature: DagrFeatureMap, cacheGrid: Boolean, outputRegions: Boolean, bridge: Boolean, directInput: Boolean, fusedPrepare: Boolean, specializedPrepare: Boolean, pixelCache: Boolean, nextFeature: DagrFeatureMap?): Graph {
+         val n = polarity.size
+         val input: FloatArray
+         val posInt: IntArray
+@@ -428,6 +434,8 @@
+                     config.radius, 16, 16, config.bnEps), "upload block1 parameters")
+                 s.prepared = true
+             }
++            if(nextFeature != null) native(DagrGraphNative.armPoolPrepareAhead(nextFeature.values,pos,n,
++                nextFeature.channels,nextFeature.height,nextFeature.width), "snapshot pool preparation inputs")
+             val out = if (bridge && currentObserver == null) FloatArray(0) else FloatArray(Math.multiplyExact(n, 16))
+             val ok = if (directInput) DagrGraphNative.runBlock1Direct(directBlockPositions!!, directBlockInput!!, pos, n,
+                 if (bridge) null else out, bridge)
+--- a/app/src/main/java/com/example/handyevent/DagrGraphNative.kt
++++ b/app/src/main/java/com/example/handyevent/DagrGraphNative.kt
+@@ -243,6 +243,12 @@
+      *   reaches exactly 1.0, which pushes raw voxel ids past prod: measured 612 against 560
+      *   at pool2 and 152 against 140 at pool3. Sizing by prod overruns the table.
+      */
++    // Default-off scheduling experiment: 1=serial control, 2=overlap block1 GPU.
++    external fun setPoolPrepareAheadMode(mode: Int): Boolean
++    external fun armPoolPrepareAhead(feature: FloatArray, positions: FloatArray,
++        nodes: Int, channels: Int, height: Int, width: Int): Boolean
++    external fun poolPrepareAheadStats(): LongArray
++
+     external fun configurePool(
+         maxNodes: Int,
+         maxClusters: Int,

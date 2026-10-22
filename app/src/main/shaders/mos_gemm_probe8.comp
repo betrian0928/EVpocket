@@ -1,0 +1,68 @@
+#version 450
+
+// A 64x64 output tile per workgroup, 16x16 threads, 4x4 accumulators per thread.
+//
+// The two earlier probes each gave up one of the two things that matter. The 2x2 tile keeps
+// 256 threads but spends one shared-memory read per multiply-accumulate; the 4x4 tile halves
+// that ratio but drops to 64 threads, and measured slower -- which says the limit is threads
+// in flight, not shared-memory bandwidth. This keeps both: 256 threads and 8 shared reads per
+// 16 multiply-accumulates. K is stepped 32 wide so the two staged tiles are 8 KB each.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+const uint TILE = 64u;
+const uint KSTEP = 32u;
+
+layout(set = 0, binding = 0, std430) readonly buffer MatA { float a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer MatB { float b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MatC { float c[]; };
+
+layout(push_constant) uniform Params { uint M, N, K, pad; } params;
+
+shared float tileA[TILE][KSTEP];
+shared float tileB[KSTEP][TILE];
+
+void main() {
+    const uint tileRow = gl_WorkGroupID.y * TILE;
+    const uint tileCol = gl_WorkGroupID.x * TILE;
+    const uint lane = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    const uint row0 = tileRow + gl_LocalInvocationID.y * 4u;
+    const uint col0 = tileCol + gl_LocalInvocationID.x * 4u;
+
+    float acc[4][4];
+    for (uint i = 0u; i < 4u; ++i)
+        for (uint j = 0u; j < 4u; ++j) acc[i][j] = 0.0;
+
+    for (uint k0 = 0u; k0 < params.K; k0 += KSTEP) {
+        // 2048 elements per tile over 256 lanes: eight contiguous staging steps each, so
+        // neighbouring lanes read neighbouring addresses.
+        for (uint s = 0u; s < 8u; ++s) {
+            const uint index = s * 256u + lane;
+            const uint ar = index / KSTEP;
+            const uint ak = index % KSTEP;
+            tileA[ar][ak] = (tileRow + ar < params.M && k0 + ak < params.K)
+                                ? a[(tileRow + ar) * params.K + k0 + ak] : 0.0;
+            const uint bk = index / TILE;
+            const uint bc = index % TILE;
+            tileB[bk][bc] = (k0 + bk < params.K && tileCol + bc < params.N)
+                                ? b[(k0 + bk) * params.N + tileCol + bc] : 0.0;
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < KSTEP; ++kk) {
+            float av[4];
+            float bv[4];
+            for (uint i = 0u; i < 4u; ++i) av[i] = tileA[gl_LocalInvocationID.y * 4u + i][kk];
+            for (uint j = 0u; j < 4u; ++j) bv[j] = tileB[kk][gl_LocalInvocationID.x * 4u + j];
+            for (uint i = 0u; i < 4u; ++i)
+                for (uint j = 0u; j < 4u; ++j) acc[i][j] += av[i] * bv[j];
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < 4u; ++i) {
+        for (uint j = 0u; j < 4u; ++j) {
+            if (row0 + i < params.M && col0 + j < params.N)
+                c[(row0 + i) * params.N + col0 + j] = acc[i][j];
+        }
+    }
+}

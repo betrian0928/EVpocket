@@ -1,0 +1,65 @@
+#version 450
+
+// The 64x64 tile of mos_gemm_probe8.comp, with the shared reads widened to vec4.
+//
+// That probe raised the ceiling from 194 to 305 GFLOP/s by keeping 256 threads and a 4x4
+// register tile at the same time, which says the earlier plateau was the shader after all.
+// The remaining inner-loop traffic is eight scalar shared reads per sixteen multiply-adds.
+// Here A is transposed as it is staged -- the global reads stay coalesced, only the shared
+// writes scatter -- so both operands come out of shared memory as one vec4 each, two reads
+// per sixteen multiply-adds.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+const uint TILE = 64u;
+const uint KSTEP = 32u;
+
+layout(set = 0, binding = 0, std430) readonly buffer MatA { float a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer MatB { float b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MatC { float c[]; };
+
+layout(push_constant) uniform Params { uint M, N, K, pad; } params;
+
+shared vec4 tileA[KSTEP][TILE / 4u];
+shared vec4 tileB[KSTEP][TILE / 4u];
+
+void main() {
+    const uint tileRow = gl_WorkGroupID.y * TILE;
+    const uint tileCol = gl_WorkGroupID.x * TILE;
+    const uint lane = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    const uint row0 = tileRow + gl_LocalInvocationID.y * 4u;
+    const uint col0 = tileCol + gl_LocalInvocationID.x * 4u;
+
+    float acc[4][4];
+    for (uint i = 0u; i < 4u; ++i)
+        for (uint j = 0u; j < 4u; ++j) acc[i][j] = 0.0;
+
+    for (uint k0 = 0u; k0 < params.K; k0 += KSTEP) {
+        for (uint s = 0u; s < 8u; ++s) {
+            const uint index = s * 256u + lane;
+            const uint ar = index / KSTEP;
+            const uint ak = index % KSTEP;
+            tileA[ak][ar >> 2u][ar & 3u] = (tileRow + ar < params.M && k0 + ak < params.K)
+                                               ? a[(tileRow + ar) * params.K + k0 + ak] : 0.0;
+            const uint bk = index / TILE;
+            const uint bc = index % TILE;
+            tileB[bk][bc >> 2u][bc & 3u] = (k0 + bk < params.K && tileCol + bc < params.N)
+                                               ? b[(k0 + bk) * params.N + tileCol + bc] : 0.0;
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < KSTEP; ++kk) {
+            const vec4 av = tileA[kk][gl_LocalInvocationID.y];
+            const vec4 bv = tileB[kk][gl_LocalInvocationID.x];
+            for (uint i = 0u; i < 4u; ++i)
+                for (uint j = 0u; j < 4u; ++j) acc[i][j] += av[i] * bv[j];
+        }
+        barrier();
+    }
+
+    for (uint i = 0u; i < 4u; ++i) {
+        for (uint j = 0u; j < 4u; ++j) {
+            if (row0 + i < params.M && col0 + j < params.N)
+                c[(row0 + i) * params.N + col0 + j] = acc[i][j];
+        }
+    }
+}

@@ -1,0 +1,51 @@
+#version 450
+
+// Pooling K3: node -> consecutive cluster id, plus the per-cluster member count.
+//
+// inv[node] = voxelNewId[clusterRaw[node]], where voxelNewId is the exclusive scan of the
+// occupancy bits -- upstream's unique(sorted=True) numbering. counts is an integer atomic
+// add, which is order-independent.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer ClusterRaw {
+    uint clusterRaw[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer VoxelNewId {
+    uint voxelNewId[];
+};
+
+layout(set = 0, binding = 2, std430) writeonly buffer Inv {
+    uint inv[];
+};
+
+layout(set = 0, binding = 3, std430) buffer Counts {
+    uint counts[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint groupsPerRow;
+    // Upper bound on the dense cluster ids this layer was configured for. The host used to
+    // read the cluster count back and refuse to dispatch this kernel when it exceeded the
+    // capacity; the layer is now one command buffer, so the bound is checked here instead.
+    // Exceeding it cannot happen with a capacity derived from min(nodes, voxels), and when
+    // it does the run is rejected after the fence by the count and member-sum checks.
+    uint clusterCapacity;
+} pc;
+
+void main() {
+    uint node = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                    gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (node >= pc.nodeCount) {
+        return;
+    }
+    uint c = voxelNewId[clusterRaw[node]];
+    if (c >= pc.clusterCapacity) {
+        inv[node] = 0u;          // in range for every later kernel; the counts will not sum
+        return;
+    }
+    inv[node] = c;
+    atomicAdd(counts[c], 1u);
+}

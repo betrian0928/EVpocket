@@ -1,0 +1,125 @@
+#version 450
+
+// Layer-1 SplineConv with a fused offset table: one effective matrix per spatial offset.
+//
+// The oracle kernel (dagr_spline.comp) evaluates four spline basis functions per edge and
+// accumulates four separate (Cin, Cout) matrices. At layer 1 that is the whole cost --
+// 1.73 M edges, 52 ms of the 64 ms full-window GPU total -- and it is avoidable: the
+// neighbourhood is a 9x9 pixel square, so only 81 integer offsets exist, and the four taps
+// can be fused per offset at load time into 81 x 19 x 16 floats = 96.2 KiB. Each edge then
+// reads ONE matrix instead of four.
+//
+// This is not the 4 GB table upstream materialises. That figure comes from the DEEP layers,
+// whose nodes sit on coarse grids while the table is still indexed at fine-pixel
+// resolution (layer5 alone is 1 GB for the ~100 offsets a window actually touches). Those
+// layers need a per-window table; layer 1 does not, because all 81 of its offsets are
+// reachable by construction.
+//
+// INDEX LAYOUT -- the one thing here that fails silently. Upstream stores
+// lut_weights.view(2r+1, 2r+1, Cin, Cout) and reads [dx_index, dy_index], so dx is the SLOW
+// axis: flat = (dx + r) * (2r+1) + (dy + r). Writing (dx + r) + (2r+1) * (dy + r) instead
+// transposes the kernel, which a symmetric 9x9 window hides from every aggregate check --
+// measured 8.4e-01 relative error against the golden versus 1.2e-07 for the layout used
+// here. The host asserts the table's sha256 so the pairing of layout and data is checked
+// rather than assumed.
+//
+// The integer offset comes from positions directly rather than from edge_attr: positions
+// are quantised to pixels, so round((pos_src - pos_dst) * [W, H]) recovers the exact
+// (dx, dy) without the attr round trip, and the +-r clamp below is a guard, not a
+// behaviour -- an edge outside the window cannot be produced by dagr_graph.comp.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodeIn {
+    float nodeIn[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodePos {
+    float nodePos[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer Edges {
+    int edges[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer NeighborCounts {
+    uint neighborCounts[];
+};
+
+// ((2r+1)^2, Cin, Cout) -- the fused table. Replaces the (K*K, Cin, Cout) spline weights.
+layout(set = 0, binding = 4, std430) readonly buffer OffsetLut {
+    float offsetLut[];
+};
+
+layout(set = 0, binding = 5, std430) readonly buffer RootWeight {
+    float rootWeight[];
+};
+
+layout(set = 0, binding = 6, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint inChannels;
+    uint outChannels;
+    uint radius;         // r; the table side is 2r+1
+    uint maxNeighbors;
+    uint edgeStride;
+    uint widthBits;      // frame width as float bits, for the pixel round trip
+    uint heightBits;
+    uint nodesPerRow;    // 2-D dispatch: node = y * nodesPerRow + x
+} pc;
+
+void main() {
+    uint dst = gl_WorkGroupID.y * pc.nodesPerRow + gl_WorkGroupID.x;
+    if (dst >= pc.nodeCount) {
+        return;
+    }
+
+    float fw = uintBitsToFloat(pc.widthBits);
+    float fh = uintBitsToFloat(pc.heightBits);
+    int r = int(pc.radius);
+    int side = 2 * r + 1;
+
+    uint n = min(neighborCounts[dst], pc.maxNeighbors);
+    uint base = dst * pc.maxNeighbors;
+    vec2 pd = vec2(nodePos[3u * dst + 0u], nodePos[3u * dst + 1u]);
+
+    for (uint c = gl_LocalInvocationID.x; c < pc.outChannels; c += gl_WorkGroupSize.x) {
+        float acc = 0.0;
+
+        for (uint e = 0u; e < n; e++) {
+            int srcSigned = edges[base + e];
+            if (srcSigned < 0) {
+                continue;
+            }
+            uint src = uint(srcSigned);
+            if (src >= pc.nodeCount) {
+                continue;
+            }
+
+            vec2 ps = vec2(nodePos[3u * src + 0u], nodePos[3u * src + 1u]);
+            // src - dst, matching PyG's Cartesian (cart = pos[row] - pos[col]).
+            int dx = clamp(int(round((ps.x - pd.x) * fw)), -r, r);
+            int dy = clamp(int(round((ps.y - pd.y) * fh)), -r, r);
+            uint slot = uint((dx + r) * side + (dy + r));   // dx is the SLOW axis
+
+            uint wbase = slot * pc.inChannels * pc.outChannels + c;
+            uint xbase = src * pc.inChannels;
+            for (uint i = 0u; i < pc.inChannels; i++) {
+                acc += nodeIn[xbase + i] * offsetLut[wbase + i * pc.outChannels];
+            }
+        }
+
+        // root: out += lin(x_dst), no bias -- upstream builds the conv with bias=False,
+        // and it coexists with the graph's unconditional self edge on purpose.
+        uint xbase = dst * pc.inChannels;
+        uint rbase = c * pc.inChannels;
+        for (uint i = 0u; i < pc.inChannels; i++) {
+            acc += rootWeight[rbase + i] * nodeIn[xbase + i];
+        }
+
+        nodeOut[dst * pc.outChannels + c] = acc;
+    }
+}

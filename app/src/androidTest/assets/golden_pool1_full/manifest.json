@@ -1,0 +1,55 @@
+{
+ "pool_index": 1,
+ "voxel_size": [
+  0.01785714365541935,
+  0.02500000037252903,
+  1.0,
+  1.0
+ ],
+ "strides": [
+  1,
+  56,
+  2240,
+  2240
+ ],
+ "voxel_capacity": 6776,
+ "wh_inv": [
+  0.0031250000465661287,
+  0.004651162773370743
+ ],
+ "max_value": 0.0625,
+ "height": 215,
+ "width": 320,
+ "source": "official upstream forward pass (pool1 of zurich_city_13_b, index 40, 50 ms window)",
+ "sim_derived": false,
+ "n_in": 114696,
+ "n_clusters": 1753,
+ "n_edges_in": 1730235,
+ "n_edges_out": 8922,
+ "max_cluster_size": 827,
+ "aggr": "max",
+ "inputs_from": "positions: golden_block1/00_pos (identical nodes); edges: the device-built graph (resident) or golden_block1/01_edge_index; inv/counts/edge_dedup/pos_round/edge_attr: golden_pool1_scale (same official pool1)",
+ "note": "00_in_x is the FULL 80-channel pool1 input straight from the official forward (16 block-1 channels ++ 64 sampled image channels). It is NOT bit-identical to cat(golden_block1_layer/17_block_out, img_feat_at_nodes_1): that replay differs by up to 1.9e-06 (CUDA scatter order), so a strict A/B must feed this stream. 07_x_max is the official 80-channel pooled output (== 09_official_x).",
+ "streams": {
+  "00_in_x": {
+   "shape": [
+    114696,
+    80
+   ],
+   "dtype": "float32",
+   "sha256_16": "38e897537fb3ffdb",
+   "bytes": 36702720,
+   "note": "\u8f93\u5165\u8282\u70b9\u7279\u5f81 (N,C)"
+  },
+  "07_x_max": {
+   "shape": [
+    1753,
+    80
+   ],
+   "dtype": "float32",
+   "sha256_16": "5993ce1ab6c9bf58",
+   "bytes": 560960,
+   "note": "scatter_max \u9010\u7c07\u9010\u901a\u9053\u6700\u5927\u503c"
+  }
+ }
+}

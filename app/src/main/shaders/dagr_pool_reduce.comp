@@ -1,0 +1,147 @@
+#version 450
+
+// Pooling K5: per cluster, reduce the channels and average the positions, then snap x and y
+// to the pixel grid.
+//
+// THE REDUCTION IS NOT ALWAYS MAX. pool1..pool3 take args.pooling_aggr, which is 'max' in
+// the shipped config, but pool4 is hardcoded to 'mean' in net.py. Running max there is off
+// by 4.95 on the measured window -- not a rounding difference, a different answer -- and it
+// would surface as bad boxes rather than as a numerical mismatch. Hence the aggrMean flag.
+//
+// One workgroup per cluster, so the reduction runs over a contiguous member range and needs
+// no atomics at all -- float atomics are not available here, and a max via atomicMax on the
+// bit pattern would work only after an order-preserving transform that is easy to get wrong.
+//
+// THE MEAN IS KAHAN-COMPENSATED. Member order out of the scatter is arbitrary, and a plain
+// fp32 sum over up to 827 members would make the pooled t -- and through it every pooled
+// edge attribute -- depend on scheduling. Kahan pins the error near 1 ulp, below the
+// reference's own nondeterminism (upstream's scatter_mean runs on CUDA and is itself not
+// reproducible: the golden's 05_pos_mean and 08_edge_attr disagree by ~1e-6 with each other).
+//
+// round_to_pixel DIVIDES by wh_inv; it does not multiply by width. Upstream is
+// torch.div(pos + 1e-5, wh_inv, rounding_mode='floor') * wh_inv, and with wh_inv = 1/320
+// (not a dyadic rational) the two differ by an ulp -- enough to flip a floor at a boundary.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodeX {
+    float nodeX[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodePos {
+    float nodePos[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer Members {
+    uint members[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer ClusterBase {
+    uint clusterBase[];
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer Counts {
+    uint counts[];
+};
+
+layout(set = 0, binding = 5, std430) writeonly buffer OutX {
+    float outX[];
+};
+
+layout(set = 0, binding = 6, std430) writeonly buffer OutPos {
+    float outPos[];
+};
+
+// Raw voxel identity is stable when dense cluster indices shift on append.
+layout(set=0,binding=7,std430) readonly buffer RawKeys { uint rawKeys[]; };
+layout(set=0,binding=8,std430) buffer MaxCache { float maxCache[]; };
+layout(set=0,binding=9,std430) buffer MaxEpochs { uint maxEpochs[]; };
+layout(set=0,binding=10,std430) readonly buffer SuffixMembers { uint suffixMembers[]; };
+layout(set=0,binding=11,std430) readonly buffer SuffixCounts { uint suffixCounts[]; };
+shared uint cacheKey, cacheValid;
+
+layout(push_constant) uniform Constants {
+    uint clusterCount;
+    uint channels;
+    uint whInvXBits;      // 1/width and 1/height as float bits, exactly as upstream holds
+    uint whInvYBits;      // them -- do not recompute 1.0/320.0 and hope it matches
+    uint groupsPerRow;
+    uint aggrMean;        // 0 = scatter_max (pool1..pool3), 1 = mean (pool4)
+    uint cacheEpoch; // zero disables cache; mean is always the original path
+    uint cacheChannels;
+} pc;
+
+void main() {
+    uint c = gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x;
+    if (c >= pc.clusterCount) {
+        return;
+    }
+    uint base = clusterBase[c];
+    uint n = counts[c];
+    if (n == 0u) {
+        return;
+    }
+
+    bool incremental=pc.cacheEpoch!=0u && pc.aggrMean==0u;
+    if(incremental) {
+        if(gl_LocalInvocationID.x==0u) {
+            cacheKey=rawKeys[members[base]];
+            cacheValid=maxEpochs[cacheKey]==pc.cacheEpoch?1u:0u;
+        }
+        barrier();
+    }
+    for (uint ch = gl_LocalInvocationID.x; ch < pc.channels; ch += gl_WorkGroupSize.x) {
+        if (pc.aggrMean == 0u) {
+            float m = -3.402823466e+38;      // -FLT_MAX; scatter_max's identity
+            if(incremental) {
+                if(cacheValid!=0u) m=maxCache[cacheKey*pc.cacheChannels+ch];
+                for(uint k=0u;k<suffixCounts[c];++k)
+                    m=max(m,nodeX[suffixMembers[base+k]*pc.channels+ch]);
+                maxCache[cacheKey*pc.cacheChannels+ch]=m;
+            } else {
+                for (uint k = 0u; k < n; k++) {
+                    m = max(m, nodeX[members[base + k] * pc.channels + ch]);
+                }
+            }
+            outX[c * pc.channels + ch] = m;
+        } else {
+            // Kahan here too, for the same reason as the positions: the member order is
+            // arbitrary and a plain sum would make the answer depend on scheduling.
+            precise float acc = 0.0;
+            precise float comp = 0.0;
+            for (uint k = 0u; k < n; k++) {
+                precise float y = nodeX[members[base + k] * pc.channels + ch] - comp;
+                precise float t = acc + y;
+                comp = (t - acc) - y;
+                acc = t;
+            }
+            precise float mean = acc / float(n);
+            outX[c * pc.channels + ch] = mean;
+        }
+    }
+
+    if (gl_LocalInvocationID.x < 3u) {
+        uint d = gl_LocalInvocationID.x;
+        precise float acc = 0.0;
+        precise float comp = 0.0;
+        for (uint k = 0u; k < n; k++) {
+            precise float y = nodePos[members[base + k] * 3u + d] - comp;
+            precise float t = acc + y;
+            comp = (t - acc) - y;
+            acc = t;
+        }
+        precise float mean = acc / float(n);
+        if (d < 2u) {
+            float whInv = (d == 0u) ? uintBitsToFloat(pc.whInvXBits)
+                                    : uintBitsToFloat(pc.whInvYBits);
+            precise float scaled = (mean + 1e-5) / whInv;
+            mean = floor(scaled) * whInv;
+        }
+        outPos[c * 3u + d] = mean;
+    }
+    if(incremental) {
+        // All lanes read the old epoch before any lane can publish the new one.
+        barrier();
+        if(gl_LocalInvocationID.x==0u) maxEpochs[cacheKey]=pc.cacheEpoch;
+    }
+}

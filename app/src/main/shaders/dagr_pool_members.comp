@@ -1,0 +1,52 @@
+#version 450
+
+// Pooling K4: scatter nodes into a member list segmented by cluster.
+//
+// Order within a segment comes out of an atomicAdd and is therefore arbitrary. That is
+// fine: max is order-independent exactly, and the position mean is Kahan-compensated (see
+// dagr_pool_reduce.comp). Upstream's own `perm` is likewise an arbitrary member -- of 1753
+// clusters only 318 match the first member and 307 the last -- so "the representative" is
+// not a defined quantity to begin with.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Inv {
+    uint inv[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer ClusterBase {
+    uint clusterBase[];
+};
+
+layout(set = 0, binding = 2, std430) buffer Fill {
+    uint fill[];
+};
+
+layout(set = 0, binding = 3, std430) writeonly buffer Members {
+    uint members[];
+};
+
+layout(set=0,binding=4,std430) buffer SuffixCounts { uint suffixCounts[]; };
+layout(set=0,binding=5,std430) writeonly buffer SuffixMembers { uint suffixMembers[]; };
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint groupsPerRow;
+    uint clusterCapacity;   // shared push layout with dagr_pool_inv; unused here
+    uint suffixBase;
+} pc;
+
+void main() {
+    uint node = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                    gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (node >= pc.nodeCount) {
+        return;
+    }
+    uint c = inv[node];
+    uint slot = clusterBase[c] + atomicAdd(fill[c], 1u);
+    members[slot] = node;
+    if(node>=pc.suffixBase) {
+        uint tail=clusterBase[c]+atomicAdd(suffixCounts[c],1u);
+        suffixMembers[tail]=node;
+    }
+}

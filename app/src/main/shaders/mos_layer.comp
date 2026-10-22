@@ -1,0 +1,116 @@
+#version 450
+
+// Scan half of one MosAttention layer: each patch is owned by one run of lanes, which walks
+// that patch's events in time order -- the only ordering the recurrence depends on.
+//
+//   q = Wq' f ; v = Wv' f ; g = sigmoid(Wg' f)    Wq' = Wq * scatter[pos], fused at load
+//   S = sigmoid(g) * S + v                         persistent, one state per patch
+//   prod = q * S                                   handed to the output pass
+//
+// There is deliberately no shared memory and no barrier here. An earlier version staged the
+// feature and the q*S product in shared memory with barriers inside the entry loop; on this
+// Adreno driver every workgroup whose patch held two or more events then wrote nothing at
+// all, while single-event patches were exact. Each lane now owns its own channels outright,
+// keeps that channel's state in a register across the whole loop, and reads the feature
+// straight from the buffer -- every lane reading the same address is a broadcast, not a
+// conflict. The cross-channel product moves to the output pass, where it needs no ordering.
+//
+// Fused weights arrive column-major -- element (row i, col j) at j * rows + i -- so the lane
+// owning row i reads addresses adjacent to its neighbours' and the loads coalesce.
+
+// The workgroup holds several patches at once, sized so that every lane owns exactly one
+// channel of exactly one patch and the workgroup fills whole wavefronts.
+//
+// It used to be one patch per workgroup with the workgroup sized to the channel count. That
+// gives each lane one channel, but the channel counts here are 12, 24, 48 and 96, and a
+// wavefront is 64 lanes wide: a 12-channel layer occupied an entire wavefront and used 12 of
+// its lanes. The GEMM probe found the same thing from the other side -- a 4x4 register tile
+// that halved shared-memory traffic still lost to a 2x2 tile because it dropped to 64 threads
+// per workgroup, so what this device is short of is threads in flight. The host picks a
+// workgroup size that is a multiple of hidden near 192, which is three whole wavefronts and
+// divides all four channel counts exactly.
+layout(local_size_x_id = 0) in;
+
+// Weights are fp32, column-major -- element (row i, col j) at j * rows + i -- so the lane
+// owning row i reads the address next to its neighbour's and a warp's fetches coalesce.
+//
+// Two alternatives were measured on this device and both lost. Packing to fp16 pairs cost
+// 17%: the nine per-offset matrices already fit in cache at full width, so halving the bytes
+// buys nothing while unpackHalf2x16 adds an instruction to every fetch. Storing row-major so
+// each lane could read vec4 down its own row cost 3.3x on the 96-channel layers: adjacent
+// lanes then sit 384 bytes apart and every lane's fetch lands on its own cache line.
+// Coalescing across lanes is what this loop is actually bound by.
+layout(set = 0, binding = 0, std430) readonly buffer FusedWeights { float weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Features { float features[]; };
+layout(set = 0, binding = 2, std430) buffer PersistentState { float state[]; };
+layout(set = 0, binding = 3, std430) readonly buffer PatchRanges { uint patchStart[]; };
+layout(set = 0, binding = 4, std430) readonly buffer PatchEntries { uint entries[]; };
+layout(set = 0, binding = 5, std430) readonly buffer ActivePatches { uint activePatchIds[]; };
+layout(set = 0, binding = 6, std430) readonly buffer EventRanges { uint eventIndex[]; };
+layout(set = 0, binding = 7, std430) buffer Products { float products[]; };
+
+layout(push_constant) uniform Params {
+    uint eventCount;
+    uint activePatchCount;
+    uint hidden;
+    uint inputSize;
+    uint offsets;
+    uint qOffset;
+    uint vOffset;
+    uint gOffset;
+    uint oOffset;
+    uint entryCount;
+    uint stateOffset;   // this layer's slice of the shared state buffer
+    uint normOffset;
+    uint resetState;    // 1 = start from zero, matching how the model was trained
+    uint patchesPerGroup;   // workgroup size / hidden, exactly
+} params;
+
+void main() {
+    const uint hidden = params.hidden;
+    // Lanes split into consecutive runs of `hidden`, one run per patch. Returning early on a
+    // run that has no patch left is safe only because there are no barriers here (see above).
+    // Patches packed into one wavefront hold different numbers of events, so the wavefront
+    // runs as long as its longest patch; that idling is still far cheaper than the 52 of 64
+    // lanes a 12-channel layer left permanently masked when a workgroup held a single patch.
+    const uint slot = gl_WorkGroupID.x * params.patchesPerGroup +
+                      gl_LocalInvocationID.x / hidden;
+    if (slot >= params.activePatchCount) return;
+
+    const uint lane = gl_LocalInvocationID.x % hidden;
+    const uint inputSize = params.inputSize;
+    const uint patchId = activePatchIds[slot];
+    const uint stateBase = params.stateOffset + patchId * hidden;
+
+    // Zeroing here rather than memsetting the state buffer between windows: the buffer is
+    // megabytes and only the patches this window touches would ever be read, so clearing it
+    // wholesale would cost more than the layer's arithmetic.
+    const uint ch = lane;
+    float localState = params.resetState != 0u ? 0.0 : state[stateBase + ch];
+
+    const uint first = patchStart[slot];
+    const uint last = patchStart[slot + 1u];
+    for (uint entry = first; entry < last; ++entry) {
+        const uint packed = entries[entry];
+        const uint eventIndex = packed >> 4u;
+        const uint pos = packed & 15u;
+        const uint projBlock = pos * hidden * inputSize;
+        const uint featureBase = eventIndex * inputSize;
+
+        float accQ = 0.0;
+        float accV = 0.0;
+        float accG = 0.0;
+        for (uint j = 0u; j < inputSize; ++j) {
+            const float f = features[featureBase + j];
+            const uint index = projBlock + j * hidden + ch;
+            accQ += weights[params.qOffset + index] * f;
+            accV += weights[params.vOffset + index] * f;
+            accG += weights[params.gOffset + index] * f;
+        }
+        const float gate = 1.0 / (1.0 + exp(-accG));
+        localState = gate * localState + accV;
+        products[entry * hidden + ch] = accQ * localState;
+    }
+
+    state[stateBase + ch] = localState;
+}

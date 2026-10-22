@@ -1,0 +1,73 @@
+name: Android CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          # The NDK is pinned in app/build.gradle.kts (ndkVersion); AGP needs it for
+          # ndk-build AND for glslc, which compiles the Vulkan shaders. Without it the
+          # build dies at compileDebugShaders before a single line is compiled.
+          packages: "platform-tools platforms;android-36.1 ndk;28.2.13676358"
+
+      - name: Point AGP at glslc
+        # local.properties is gitignored (machine-specific), but AGP refuses to configure a
+        # module with shaders unless it carries glslc.dir. Same path every developer sets
+        # by hand; here it comes from the SDK the previous step installed.
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "glslc.dir=$ANDROID_HOME/ndk/28.2.13676358/shader-tools/linux-x86_64" >> local.properties
+          ls "$ANDROID_HOME/ndk/28.2.13676358/shader-tools/linux-x86_64/glslc"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Test, lint, and assemble debug APK
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: EVpocket-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Assemble release APK (R8, unsigned unless signing secrets are configured)
+        env:
+          EVPOCKET_KEYSTORE: ${{ secrets.EVPOCKET_KEYSTORE_PATH }}
+          EVPOCKET_KEYSTORE_PASSWORD: ${{ secrets.EVPOCKET_KEYSTORE_PASSWORD }}
+          EVPOCKET_KEY_ALIAS: ${{ secrets.EVPOCKET_KEY_ALIAS }}
+          EVPOCKET_KEY_PASSWORD: ${{ secrets.EVPOCKET_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: EVpocket-lint-${{ github.sha }}
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: warn

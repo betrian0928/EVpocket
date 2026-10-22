@@ -1,0 +1,88 @@
+{
+ "index": 40,
+ "num_us": 50000,
+ "height": 215,
+ "width": 320,
+ "n_nodes": 512,
+ "n_edges": 1219,
+ "kernel_size": 5,
+ "bn_eps": 1e-05,
+ "activation": "relu",
+ "source": "official dagr_s_50 forward pass",
+ "sim_derived": false,
+ "note": "BN rows are running_mean, running_var, weight(gamma), bias(beta)",
+ "streams": {
+  "00_x_in": {
+   "shape": [
+    512,
+    19
+   ],
+   "dtype": "float32",
+   "sha256_16": "b718385a9a2d6df8",
+   "bytes": 38912
+  },
+  "00_pos": {
+   "shape": [
+    512,
+    3
+   ],
+   "dtype": "float32",
+   "sha256_16": "b5d56d87923bbe23",
+   "bytes": 6144
+  },
+  "00_edge_index": {
+   "shape": [
+    2,
+    1219
+   ],
+   "dtype": "int32",
+   "sha256_16": "7af27005cb5113b0",
+   "bytes": 9752
+  },
+  "00_edge_attr": {
+   "shape": [
+    1219,
+    3
+   ],
+   "dtype": "float32",
+   "sha256_16": "606e8b42d7f1377f",
+   "bytes": 14628
+  },
+  "10_conv1_out": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "1581c95f75656b2c",
+   "bytes": 32768
+  },
+  "12_act1_out": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "21b694f5b932ab50",
+   "bytes": 32768
+  },
+  "13_conv2_out": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "c56e1d2cc7ed34aa",
+   "bytes": 32768
+  },
+  "17_block_out": {
+   "shape": [
+    512,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "33de8f0359b5668e",
+   "bytes": 32768
+  }
+ }
+}

@@ -1,0 +1,12 @@
+#version 450
+// Flag every nonfinite stage output BEFORE a later max/ReLU can hide it. Bit
+// inspection neither changes nor canonicalizes any floating-point payload.
+layout(local_size_x=64,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Values { uint values[]; };
+layout(set=0,binding=1,std430) buffer Error { uint errors[]; };
+layout(push_constant) uniform Push { uint elements; uint errorBit; uint groupsPerRow; } pc;
+void main() {
+    uint i=(gl_WorkGroupID.y*pc.groupsPerRow+gl_WorkGroupID.x)*64u+gl_LocalInvocationID.x;
+    if(i<pc.elements && (values[i]&0x7f800000u)==0x7f800000u)
+        atomicOr(errors[0],pc.errorBit);
+}

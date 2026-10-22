@@ -1,0 +1,613 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/previewRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+<LinearLayout
+    android:id="@+id/previewColumn"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/surface_0">
+
+    <!-- Brand and acquisition status. IDs are unchanged; this is a visual-only shell. -->
+    <LinearLayout
+        android:id="@+id/previewTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="72dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="6dp"
+        android:background="@drawable/bg_topbar_gradient">
+
+        <ImageView
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="10dp"
+            android:src="@drawable/ic_brand_mark"
+            android:contentDescription="@null" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/ScreenEyebrow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="HANDYEVENT" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <View
+                    android:id="@+id/viewConnDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_marginEnd="7dp"
+                    android:background="@drawable/bg_status_dot_offline"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/tvConnStatus"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="未连接事件相机"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp"
+                    android:singleLine="true"
+                    android:ellipsize="end"
+                    android:accessibilityLiveRegion="polite" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/btnRotateEvent"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:src="@drawable/ic_rotate"
+            android:scaleType="center"
+            android:padding="12dp"
+            android:background="@drawable/bg_icon_btn"
+            android:layout_marginEnd="2dp"
+            android:contentDescription="旋转事件画面"
+            app:tint="@color/text_secondary" />
+
+        <ImageButton
+            android:id="@+id/btnOpenGallery"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:src="@drawable/ic_gallery"
+            android:scaleType="center"
+            android:padding="12dp"
+            android:background="@drawable/bg_icon_btn"
+            android:layout_marginEnd="2dp"
+            android:contentDescription="打开采集记录"
+            app:tint="@color/text_secondary" />
+
+        <ImageButton
+            android:id="@+id/btnOpenSettings"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:src="@drawable/ic_settings"
+            android:scaleType="center"
+            android:padding="12dp"
+            android:background="@drawable/bg_icon_btn"
+            android:contentDescription="打开采集设置"
+            app:tint="@color/text_secondary" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/cameraPanes"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:background="@drawable/bg_preview_canvas">
+
+        <FrameLayout
+            android:id="@+id/rgbContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:visibility="gone">
+
+            <androidx.camera.view.PreviewView
+                android:id="@+id/previewViewRgb"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <com.example.handyevent.RgbDetectionOverlay
+                android:id="@+id/rgbDetectionOverlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone"
+                android:importantForAccessibility="no" />
+
+            <com.example.handyevent.CommonRoiOverlay
+                android:id="@+id/rgbCommonRoi"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/tvRgbThermalPause"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:padding="24dp"
+                android:background="@color/surface_0"
+                android:textColor="@color/text_secondary"
+                android:textSize="14sp"
+                android:text="RGB 相机已关闭以降温\n系统温控降至轻度或正常后自动重开"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:id="@+id/eventContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_preview_canvas">
+
+            <SurfaceView
+                android:id="@+id/surfaceView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <com.example.handyevent.DetectionOverlay
+                android:id="@+id/detectionOverlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@android:color/transparent"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvRecordingOverlay"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="12dp"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="6dp"
+                android:background="@drawable/bg_pill"
+                android:textColor="@color/status_error"
+                android:textAppearance="?attr/textAppearanceLabelMedium"
+                android:fontFamily="monospace"
+                android:textStyle="bold"
+                android:accessibilityLiveRegion="polite"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvImuOverlay"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_marginStart="12dp"
+                android:layout_marginTop="56dp"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="6dp"
+                android:background="@drawable/bg_pill"
+                android:textColor="@color/text_secondary"
+                android:fontFamily="monospace"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvVibrationOverlay"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_margin="12dp"
+                android:minWidth="128dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="8dp"
+                android:background="@drawable/bg_pill"
+                android:gravity="end"
+                android:text="VIBRATION\n分析中…"
+                android:textColor="@color/status_live"
+                android:fontFamily="monospace"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:accessibilityLiveRegion="polite"
+                android:visibility="gone" />
+
+            <!-- Fixed, bounded HUD. No blur or per-frame view allocation. -->
+            <LinearLayout
+                android:id="@+id/eventPreviewHud"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="72dp"
+                android:layout_gravity="bottom"
+                android:layout_marginHorizontal="10dp"
+                android:layout_marginBottom="10dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="9dp"
+                android:background="@drawable/bg_capture_hud">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/CaptureMetricLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="STREAM" />
+
+                    <TextView
+                        android:id="@+id/tvStreamRate"
+                        style="@style/CaptureMetricValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="0.0 MB/s" />
+
+                    <TextView
+                        android:id="@+id/tvEventRate"
+                        style="@style/CaptureMetricLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="— MEv/s" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="36dp"
+                    android:layout_marginHorizontal="10dp"
+                    android:background="@color/outline_subtle"
+                    android:importantForAccessibility="no" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/CaptureMetricLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="CAPTURED" />
+
+                    <TextView
+                        android:id="@+id/tvCaptured"
+                        style="@style/CaptureMetricValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="0 MB" />
+
+                    <TextView
+                        style="@style/CaptureMetricLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="RAW DATA" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="36dp"
+                    android:layout_marginHorizontal="10dp"
+                    android:background="@color/outline_subtle"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/tvStats"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.2"
+                    android:gravity="end"
+                    android:text="EVENT READY"
+                    android:textColor="@color/text_secondary"
+                    android:fontFamily="monospace"
+                    android:textSize="11sp"
+                    android:maxLines="2"
+                    android:ellipsize="end" />
+            </LinearLayout>
+            <com.example.handyevent.CommonRoiOverlay
+                android:id="@+id/eventCommonRoi"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/tvEventPauseStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:padding="16dp"
+                android:gravity="center"
+                android:background="#ED0B1524"
+                android:textColor="@color/status_ready"
+                android:textSize="16sp"
+                android:accessibilityLiveRegion="polite"
+                android:visibility="gone" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/commonRoiControls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvDagrLiveStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="6dp"
+            android:minLines="2"
+            android:maxLines="2"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:text="DAGr 等待两路数据" />
+
+        <TextView
+            android:id="@+id/tvCommonRoiStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:text="固定安装后设置一次，保存供 DAGr 自动使用"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCommonRoiEdit"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1.5"
+                android:paddingHorizontal="4dp"
+                android:textSize="12sp"
+                android:text="设置区域" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCommonRoiReset"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:enabled="false"
+                android:text="清除" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDagrRotateEvent"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:textSize="12sp"
+                android:text="旋转事件" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDagrExit"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="4dp"
+                android:textSize="12sp"
+                android:text="退出检测" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnCommonRoiSetup"
+        style="?attr/materialButtonOutlinedStyle"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginHorizontal="12dp"
+        android:text="粗 ROI 对齐"
+        android:textSize="12sp"
+        android:contentDescription="设置并保存两路相机的共同区域" />
+
+    <!-- One control decides which algorithm consumes the event stream. It sits in its own row
+         rather than in the dock because the dock's fixed 80dp slots exist to keep the record
+         button centred, and a three-way group in the fifth slot would break that. -->
+    <com.google.android.material.button.MaterialButtonToggleGroup
+        android:id="@+id/algorithmModeGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="10dp"
+        android:layout_marginTop="6dp"
+        app:singleSelection="true"
+        app:selectionRequired="true">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeOff"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:textSize="12sp"
+            android:text="算法关"
+            android:contentDescription="关闭事件算法" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeVibration"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:textSize="12sp"
+            android:text="振动频率"
+            android:contentDescription="开启振动频率检测" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeDetection"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:textSize="12sp"
+            android:text="MOS_S 检测"
+            android:contentDescription="开启 MOS_S 实时目标检测" />
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnModeDualDetection"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:textSize="12sp"
+            android:text="DAGr 双路"
+            android:contentDescription="开启完整 DAGr 的 RGB 和事件融合检测" />
+    </com.google.android.material.button.MaterialButtonToggleGroup>
+
+    <LinearLayout
+        android:id="@+id/previewBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="104dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_control_dock"
+        android:paddingHorizontal="8dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center">
+
+            <ImageButton
+                android:id="@+id/btnRgbToggle"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:src="@drawable/ic_camera"
+                android:scaleType="center"
+                android:padding="12dp"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="开启 RGB 相机"
+                app:tint="@color/text_secondary" />
+
+            <TextView
+                android:id="@+id/tvRgbStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="RGB OFF"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06" />
+        </LinearLayout>
+
+        <!-- Symmetric stop/timer slots keep the record control exactly centered. -->
+        <FrameLayout
+            android:layout_width="80dp"
+            android:layout_height="match_parent">
+
+            <ImageButton
+                android:id="@+id/btnPause"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_gravity="center"
+                android:src="@drawable/ic_stop"
+                android:scaleType="center"
+                android:padding="12dp"
+                android:background="@drawable/bg_icon_btn"
+                android:visibility="gone"
+                android:contentDescription="停止并保存录制"
+                app:tint="@color/text_primary" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center">
+
+            <Button
+                android:id="@+id/btnRecord"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:text=""
+                android:padding="0dp"
+                android:background="@drawable/bg_record_idle"
+                android:contentDescription="开始录制；长按选择录制时长" />
+
+            <TextView
+                android:id="@+id/tvRecordLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="录制"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="80dp"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:gravity="center">
+
+            <TextView
+                style="@style/CaptureMetricLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="SESSION" />
+
+            <TextView
+                android:id="@+id/tvTimer"
+                android:layout_width="64dp"
+                android:layout_height="48dp"
+                android:textColor="@color/text_primary"
+                android:fontFamily="monospace"
+                android:textAppearance="?attr/textAppearanceLabelMedium"
+                android:textStyle="bold"
+                android:gravity="center"
+                android:text="READY" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center">
+
+            <!-- The on/off button that used to live here is gone; the mode group above owns
+                 the choice now. This slot keeps the status readout so the dock's five slots
+                 and their weights are unchanged. -->
+            <TextView
+                android:id="@+id/tvAiStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="VIB OFF"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06" />
+        </LinearLayout>
+
+    </LinearLayout>
+</LinearLayout>
+</FrameLayout>

@@ -1,0 +1,68 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+// The same tiled GEMM as mos_gemm_probe.comp, in half precision arithmetic.
+//
+// This device's quoted peak is a half-precision dual-issue number, and the fp32 probe reaches
+// only ~190 GFLOP/s, so the question this answers is whether the arithmetic itself is the
+// ceiling or just the precision. Note that this is fp16 *arithmetic*: operands, shared tiles
+// and accumulators are all float16_t, and the inner loop is written as f16vec2 so that a
+// dual-issue path has something to dual-issue. Packing weights as fp16 while computing in
+// fp32 was tried in the layer kernel and cost 17%; that is a different experiment.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+const uint TILE = 32u;
+
+layout(set = 0, binding = 0, std430) readonly buffer MatA { float16_t a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer MatB { float16_t b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MatC { float16_t c[]; };
+
+layout(push_constant) uniform Params { uint M, N, K, pad; } params;
+
+// Do not pad these rows to skew shared-memory banks: measured, it costs 31% in fp32
+// (194 -> 134 GFLOP/s) and changes nothing in fp16, so there is no conflict here to fix and
+// the odd stride only breaks the wide aligned shared reads the compiler was doing.
+shared float16_t tileA[TILE][TILE];
+shared float16_t tileB[TILE][TILE];
+
+void main() {
+    const uint row0 = gl_WorkGroupID.y * TILE + gl_LocalInvocationID.y * 2u;
+    const uint col0 = gl_WorkGroupID.x * TILE + gl_LocalInvocationID.x * 2u;
+    const uint ly = gl_LocalInvocationID.y;
+    const uint lx = gl_LocalInvocationID.x;
+
+    f16vec2 acc0 = f16vec2(0.0hf);
+    f16vec2 acc1 = f16vec2(0.0hf);
+
+    for (uint k0 = 0u; k0 < params.K; k0 += TILE) {
+        for (uint dy = 0u; dy < 2u; ++dy) {
+            for (uint dx = 0u; dx < 2u; ++dx) {
+                const uint ar = gl_WorkGroupID.y * TILE + ly * 2u + dy;
+                const uint ac = k0 + lx * 2u + dx;
+                tileA[ly * 2u + dy][lx * 2u + dx] =
+                    (ar < params.M && ac < params.K) ? a[ar * params.K + ac] : 0.0hf;
+                const uint br = k0 + ly * 2u + dy;
+                const uint bc = gl_WorkGroupID.x * TILE + lx * 2u + dx;
+                tileB[ly * 2u + dy][lx * 2u + dx] =
+                    (br < params.K && bc < params.N) ? b[br * params.N + bc] : 0.0hf;
+            }
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < TILE; ++kk) {
+            const float16_t a0 = tileA[ly * 2u][kk];
+            const float16_t a1 = tileA[ly * 2u + 1u][kk];
+            const f16vec2 bb = f16vec2(tileB[kk][lx * 2u], tileB[kk][lx * 2u + 1u]);
+            acc0 += a0 * bb;
+            acc1 += a1 * bb;
+        }
+        barrier();
+    }
+
+    if (row0 < params.M && col0 < params.N) c[row0 * params.N + col0] = acc0.x;
+    if (row0 < params.M && col0 + 1u < params.N) c[row0 * params.N + col0 + 1u] = acc0.y;
+    if (row0 + 1u < params.M && col0 < params.N) c[(row0 + 1u) * params.N + col0] = acc1.x;
+    if (row0 + 1u < params.M && col0 + 1u < params.N)
+        c[(row0 + 1u) * params.N + col0 + 1u] = acc1.y;
+}

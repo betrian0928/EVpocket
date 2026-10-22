@@ -1,0 +1,86 @@
+#version 450
+
+// Pooling K8: write the deduplicated edges in lexicographic order, and their Cartesian
+// attributes on the pooled, already-rounded positions.
+//
+// One thread per source cluster walks its own bitmap row from the low bit up, so the output
+// is sorted by (src, dst) with no sort and no atomics -- the row's base came from the scan.
+//
+// TWO ORDERING FACTS THAT ARE LOAD BEARING:
+//  * The Cartesian transform runs AFTER round_to_pixel, so it must read the snapped
+//    positions. Running it on the raw means shifts every attribute.
+//  * cart is pos[row] - pos[col] = src - dst, the same sign convention as layer 1.
+//
+// AND ONE ARITHMETIC FACT: multiply by the reciprocal, never divide. Torch turns
+// `tensor / python_float` into a reciprocal multiply, and at pool2/pool3 (max_value 0.1 and
+// 0.2, not powers of two) dividing instead differs by 1 ulp -- which showed up as x and y
+// missing bit-exactness by 3e-08 while looking perfectly healthy under any tolerance.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Bitmap {
+    uint bitmap[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer RowBase {
+    uint rowBase[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer PooledPos {
+    float pooledPos[];
+};
+
+layout(set = 0, binding = 3, std430) writeonly buffer OutEdges {
+    int outEdges[];
+};
+
+layout(set = 0, binding = 4, std430) writeonly buffer OutAttr {
+    float outAttr[];
+};
+
+layout(set = 0, binding = 5, std430) buffer ErrorFlag {
+    uint errorFlag[];
+};
+
+layout(push_constant) uniform Constants {
+    uint clusterCount;
+    uint wordsPerRow;
+    uint maxEdges;         // capacity of outEdges; row 1 starts at this offset, so the
+                           // two rows are strided by the CAPACITY and not by the edge
+                           // count -- the count is not known until the scan has run
+    uint invScaleBits;     // 1 / (2 * max_value), as float bits
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint row = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                   gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (row >= pc.clusterCount) {
+        return;
+    }
+    float invScale = uintBitsToFloat(pc.invScaleBits);
+    vec3 ps = vec3(pooledPos[3u * row + 0u], pooledPos[3u * row + 1u],
+                   pooledPos[3u * row + 2u]);
+    uint cursor = rowBase[row];
+    uint base = row * pc.wordsPerRow;
+    for (uint w = 0u; w < pc.wordsPerRow; w++) {
+        uint word = bitmap[base + w];
+        while (word != 0u) {
+            uint dst = w * 32u + uint(findLSB(word));
+            if (cursor >= pc.maxEdges) {
+                atomicMax(errorFlag[0], 3u);
+                return;
+            }
+            outEdges[cursor] = int(row);
+            outEdges[pc.maxEdges + cursor] = int(dst);
+            vec3 pd = vec3(pooledPos[3u * dst + 0u], pooledPos[3u * dst + 1u],
+                           pooledPos[3u * dst + 2u]);
+            vec3 attr = clamp((ps - pd) * invScale + 0.5, 0.0, 1.0);
+            outAttr[3u * cursor + 0u] = attr.x;
+            outAttr[3u * cursor + 1u] = attr.y;
+            outAttr[3u * cursor + 2u] = attr.z;
+            cursor++;
+            word &= word - 1u;
+        }
+    }
+}

@@ -1,0 +1,132 @@
+#version 450
+
+// Offline candidate only. Not selected by the application or copied to app assets.
+// Fixed block1 conv1: Cin=19, Cout=16, K=16, 8 nodes/workgroup, BN1+ReLU.
+// Same descriptor/push ABI as dagr_spline_lut_fused_static_conv1.comp.
+// No subgroup assumptions; all 128 invocations execute both workgroup barriers.
+// FP32 arithmetic and contraction policy remain as in the original shader: no
+// new precise/relaxed flags, tree reductions, feature quantization, or BN folding.
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodeIn { float nodeIn[]; };
+layout(set = 0, binding = 1, std430) readonly buffer NodePos { float nodePos[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Edges { int edges[]; };
+layout(set = 0, binding = 3, std430) readonly buffer NeighborCounts { uint neighborCounts[]; };
+layout(set = 0, binding = 4, std430) readonly buffer OffsetLut { float offsetLut[]; };
+layout(set = 0, binding = 5, std430) readonly buffer RootWeightT { float rootWeightT[]; };
+layout(set = 0, binding = 6, std430) writeonly buffer NodeOut { float nodeOut[]; };
+// Keep the full original ABI, including the three bindings unused by tail=1.
+layout(set = 0, binding = 7, std430) readonly buffer BnA { float bnA[]; };
+layout(set = 0, binding = 8, std430) readonly buffer BnSkip { float bnSkip[]; };
+layout(set = 0, binding = 9, std430) readonly buffer SkipWeightT { float skipWeightT[]; };
+layout(set = 0, binding = 10, std430) readonly buffer NodeOrig { float nodeOrig[]; };
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint inChannels;
+    uint outChannels;
+    uint radius;
+    uint maxNeighbors;
+    uint edgeStride;
+    uint widthBits;
+    uint heightBits;
+    uint groupsPerRow;
+    uint nodesPerGroup;
+    uint epsBits;
+    uint tail;
+    uint origChannels;
+} pc;
+
+const uint CIN = 19u;
+const uint COUT = 16u;
+const uint K = 16u;
+const uint NODES = 8u;
+
+// uint feature storage makes the transfer of each fp32 encoding explicit.
+// 8*16*4 + 8*16*4 + 8*16*19*4 + 8*19*4 = 11,360 bytes/workgroup.
+shared int cachedSource[128];
+shared uint cachedSlot[128];
+shared uint cachedFeatureBits[2432];
+shared uint cachedRootBits[152];
+
+void main() {
+    // Dispatch-uniform shape rejection is safe before barriers. An eventual host
+    // integration must select this pipeline only for this ABI, including K=16.
+    if (pc.inChannels != CIN || pc.outChannels != COUT || pc.origChannels != CIN ||
+        pc.maxNeighbors != K || pc.nodesPerGroup != NODES || pc.tail != 1u) return;
+
+    uint lane = gl_LocalInvocationID.x;
+    uint localNode = lane / COUT;
+    uint c = lane % COUT;
+    uint group = gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x;
+    uint dst = group * NODES + localNode;
+    bool nodeActive = dst < pc.nodeCount;
+    uint n = 0u;
+    if (nodeActive) n = min(neighborCounts[dst], pc.maxNeighbors);
+    uint edgeTileBase = localNode * K;
+    uint featureTileBase = localNode * K * CIN;
+    uint rootTileBase = localNode * CIN;
+
+    // Phase 1: one lane per existing edge slot computes its unchanged metadata.
+    // Inactive nodes and invalid/skipped edges publish explicit invalid records.
+    uint edge = edgeTileBase + c;
+    cachedSource[edge] = -1;
+    cachedSlot[edge] = 0u;
+    if (nodeActive && c < n) {
+        int srcSigned = edges[dst * pc.maxNeighbors + c];
+        if (srcSigned >= 0 && uint(srcSigned) < pc.nodeCount) {
+            uint src = uint(srcSigned);
+            float fw = uintBitsToFloat(pc.widthBits);
+            float fh = uintBitsToFloat(pc.heightBits);
+            int r = int(pc.radius);
+            int side = 2 * r + 1;
+            vec2 pd = vec2(nodePos[3u * dst + 0u], nodePos[3u * dst + 1u]);
+            vec2 ps = vec2(nodePos[3u * src + 0u], nodePos[3u * src + 1u]);
+            int dx = clamp(int(round((ps.x - pd.x) * fw)), -r, r);
+            int dy = clamp(int(round((ps.y - pd.y) * fh)), -r, r);
+            cachedSource[edge] = srcSigned;
+            cachedSlot[edge] = uint((dx + r) * side + (dy + r));
+        }
+    }
+    barrier(); // Every source/slot record is visible before cooperative loads.
+
+    // Phase 2: 16 output lanes cooperatively copy a node's [K,19] tile.
+    // Consecutive lanes address consecutive feature components where possible.
+    // No edge ordering changes: linear/K layout is only local storage.
+    for (uint linear = c; linear < K * CIN; linear += COUT) {
+        uint e = linear / CIN;
+        uint i = linear % CIN;
+        int srcSigned = cachedSource[edgeTileBase + e];
+        uint bits = 0u;
+        if (srcSigned >= 0) bits = floatBitsToUint(nodeIn[uint(srcSigned) * CIN + i]);
+        cachedFeatureBits[featureTileBase + linear] = bits;
+    }
+    for (uint i = c; i < CIN; i += COUT) {
+        uint bits = 0u;
+        if (nodeActive) bits = floatBitsToUint(nodeIn[dst * CIN + i]);
+        cachedRootBits[rootTileBase + i] = bits;
+    }
+    barrier(); // No shared writes follow; all 16 output lanes can now consume.
+
+    // A partial final group participates in both barriers before returning.
+    if (!nodeActive) return;
+
+    // Identical per-output order: e ascending, then i ascending, then root i.
+    // Invalid slots are skipped rather than introducing arithmetic with zeros.
+    float acc = 0.0;
+    for (uint e = 0u; e < n; e++) {
+        if (cachedSource[edgeTileBase + e] < 0) continue;
+        uint slot = cachedSlot[edgeTileBase + e];
+        uint wbase = slot * CIN * COUT + c;
+        uint xbase = featureTileBase + e * CIN;
+        for (uint i = 0u; i < CIN; i++) {
+            acc += uintBitsToFloat(cachedFeatureBits[xbase + i]) * offsetLut[wbase + i * COUT];
+        }
+    }
+    for (uint i = 0u; i < CIN; i++) {
+        acc += rootWeightT[i * COUT + c] * uintBitsToFloat(cachedRootBits[rootTileBase + i]);
+    }
+    float eps = uintBitsToFloat(pc.epsBits);
+    float y = (acc - bnA[c]) * inversesqrt(bnA[COUT + c] + eps) *
+                  bnA[2u * COUT + c] + bnA[3u * COUT + c];
+    nodeOut[dst * COUT + c] = max(y, 0.0);
+}

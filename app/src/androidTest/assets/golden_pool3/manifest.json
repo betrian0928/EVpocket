@@ -1,0 +1,119 @@
+{
+ "pool_index": 3,
+ "voxel_size": [
+  0.0714285746216774,
+  0.10000000149011612,
+  1.0,
+  1.0
+ ],
+ "strides": [
+  1,
+  14,
+  140,
+  140
+ ],
+ "voxel_capacity": 434,
+ "wh_inv": [
+  0.0031250000465661287,
+  0.004651162773370743
+ ],
+ "max_value": 0.2,
+ "height": 215,
+ "width": 320,
+ "source": "official upstream forward pass",
+ "sim_derived": false,
+ "n_in": 506,
+ "n_clusters": 136,
+ "n_edges_in": 2452,
+ "n_edges_out": 632,
+ "max_cluster_size": 4,
+ "streams": {
+  "00_in_x": {
+   "shape": [
+    506,
+    128
+   ],
+   "dtype": "float32",
+   "bytes": 259072,
+   "sha256_16": "7cef90c5a2b16e16"
+  },
+  "00_in_pos": {
+   "shape": [
+    506,
+    3
+   ],
+   "dtype": "float32",
+   "bytes": 6072,
+   "sha256_16": "fec10476ca4238ca"
+  },
+  "00_in_batch": {
+   "shape": [
+    506
+   ],
+   "dtype": "int32",
+   "bytes": 2024,
+   "sha256_16": "6a9dbfdcc8a54ad6"
+  },
+  "00_in_edge": {
+   "shape": [
+    2,
+    2452
+   ],
+   "dtype": "int32",
+   "bytes": 19616,
+   "sha256_16": "4d54b845f8366e40"
+  },
+  "02_inv": {
+   "shape": [
+    506
+   ],
+   "dtype": "int32",
+   "bytes": 2024,
+   "sha256_16": "d11bbd553a833e1f"
+  },
+  "02_counts": {
+   "shape": [
+    136
+   ],
+   "dtype": "int32",
+   "bytes": 544,
+   "sha256_16": "6fcfe27f95ef52d5"
+  },
+  "04_edge_dedup": {
+   "shape": [
+    2,
+    632
+   ],
+   "dtype": "int32",
+   "bytes": 5056,
+   "sha256_16": "803f9afba8ad4f7b"
+  },
+  "06_pos_round": {
+   "shape": [
+    136,
+    3
+   ],
+   "dtype": "float32",
+   "bytes": 1632,
+   "sha256_16": "55aeb0fa0a4841de"
+  },
+  "07_x_max": {
+   "shape": [
+    136,
+    128
+   ],
+   "dtype": "float32",
+   "bytes": 69632,
+   "sha256_16": "ed048d887e0147e1"
+  },
+  "08_edge_attr": {
+   "shape": [
+    632,
+    3
+   ],
+   "dtype": "float32",
+   "bytes": 7584,
+   "sha256_16": "7bfefe444f16aa54"
+  }
+ }
+}

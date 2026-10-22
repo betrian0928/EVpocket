@@ -1,0 +1,112 @@
+#version 450
+
+// Tail of one MosAttention layer, with the output projection folded in:
+//
+//   out_e = LayerNorm( residual(f_e) + sum over the patches e touched of
+//                      gather[pos] * Wo * (q * S) )
+//
+// The gather/Wo product used to be its own pass writing one block per patch offset per event,
+// which meant a buffer of events x 9 x channels floats -- 28 MB at the window sizes the model
+// actually wants, and the thing that capped how many events a window could hold. Summing here
+// instead needs only the per-entry products the scan already wrote, so the big buffer and one
+// whole dispatch both disappear. Same arithmetic, one less place to put it.
+//
+// One workgroup per event, one lane per channel, so the mean and variance reductions stay
+// inside a single workgroup and need no cross-workgroup ordering.
+
+layout(local_size_x_id = 0) in;
+const float NORM_EPSILON = 1e-5;
+
+layout(set = 0, binding = 0, std430) readonly buffer FusedWeights { float weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Features { float features[]; };
+layout(set = 0, binding = 2, std430) buffer PersistentState { float state[]; };
+layout(set = 0, binding = 3, std430) readonly buffer PatchRanges { uint patchStart[]; };
+layout(set = 0, binding = 4, std430) readonly buffer PatchEntries { uint entries[]; };
+layout(set = 0, binding = 5, std430) readonly buffer ActivePatches { uint activePatchIds[]; };
+// Per event, the entry indices that belong to it: [eventStart[e], eventStart[e+1]).
+layout(set = 0, binding = 6, std430) readonly buffer EventRanges { uint eventIndex[]; };
+layout(set = 0, binding = 7, std430) buffer Products { float products[]; };
+layout(set = 0, binding = 8, std430) readonly buffer NormAndProj { float normProj[]; };
+layout(set = 0, binding = 9, std430) writeonly buffer FeaturesOut { float featuresOut[]; };
+
+layout(push_constant) uniform Params {
+    uint eventCount;
+    uint activePatchCount;
+    uint hidden;
+    uint inputSize;
+    uint offsets;
+    uint qOffset;
+    uint vOffset;
+    uint gOffset;
+    uint oOffset;
+    uint entryCount;
+    uint stateOffset;
+    uint normOffset;
+    uint resetState;
+} params;
+
+shared float sums[128];
+shared float reduction[4];
+
+void main() {
+    const uint event = gl_WorkGroupID.x;
+    if (event >= params.eventCount) return;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint hidden = params.hidden;
+    const uint inputSize = params.inputSize;
+
+    // eventIndex holds eventCount+1 offsets followed by the entry list itself.
+    const uint listBase = params.eventCount + 1u;
+    const uint first = eventIndex[event];
+    const uint last = eventIndex[event + 1u];
+
+    float acc = 0.0;
+    for (uint slot = first; slot < last; ++slot) {
+        const uint entry = eventIndex[listBase + slot];
+        const uint pos = entries[entry] & 15u;
+        const uint block = pos * hidden * hidden;
+        const uint productBase = entry * hidden;
+        for (uint j = 0u; j < hidden; ++j) {
+            acc += weights[params.oOffset + block + j * hidden + lane] * products[productBase + j];
+        }
+    }
+
+    // Residual: the input projection when the widths differ, else the feature itself.
+    if (hidden != inputSize) {
+        const uint projBase = params.normOffset + 2u * hidden;
+        for (uint j = 0u; j < inputSize; ++j) {
+            acc += normProj[projBase + j * hidden + lane] * features[event * inputSize + j];
+        }
+    } else {
+        acc += features[event * inputSize + lane];
+    }
+    sums[lane] = acc;
+    barrier();
+
+    // Summed serially by one lane rather than by a halving tree: the channel counts here are
+    // 12, 24, 48 and 96, none of them powers of two, and a halving tree silently drops the odd
+    // lane at each level. Ninety-six adds once per event is not where this layer's time goes,
+    // and being obviously correct is worth more than the log factor.
+    if (lane == 0u) {
+        float total = 0.0;
+        for (uint i = 0u; i < hidden; ++i) total += sums[i];
+        reduction[0] = total / float(hidden);
+    }
+    barrier();
+    const float mean = reduction[0];
+
+    const float centred = sums[lane] - mean;
+    sums[lane] = centred * centred;
+    barrier();
+    if (lane == 0u) {
+        float total = 0.0;
+        for (uint i = 0u; i < hidden; ++i) total += sums[i];
+        reduction[1] = total / float(hidden);
+    }
+    barrier();
+    const float inv = inversesqrt(reduction[1] + NORM_EPSILON);
+
+    featuresOut[event * hidden + lane] =
+        centred * inv * normProj[params.normOffset + lane] +
+        normProj[params.normOffset + hidden + lane];
+}

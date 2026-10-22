@@ -1,0 +1,76 @@
+#version 450
+
+// The tail of DAGr's residual block:
+//
+//     out = relu( BN2(conv2_out) + BN_skip(W_skip . x_original) )
+//
+// THE SKIP READS THE BLOCK'S ORIGINAL INPUT, not the post-activation intermediate that the
+// second convolution consumed. Upstream takes a shallow copy of the incoming Data before
+// conv_block1 runs and feeds that copy to the skip Linear, so folding the skip into the
+// second conv's root term -- which reads the intermediate -- computes something else.
+//
+// Both convolutions are bias=False; the only additive terms in the whole block are the
+// BatchNorms' betas. And the two BatchNorms are separate: BN2 normalises the convolution
+// path, BN_skip the linear path, and the sum happens after BOTH, before the activation.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer ConvOut {
+    float convOut[];          // (nodeCount, channels), the second conv's raw output
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodeOrig {
+    float nodeOrig[];         // (nodeCount, origChannels), the BLOCK's input
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer SkipWeight {
+    float skipWeight[];       // (channels, origChannels), row-major, bias=False
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer Bn2 {
+    float bn2[];              // (4, channels)
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer BnSkip {
+    float bnSkip[];           // (4, channels)
+};
+
+layout(set = 0, binding = 5, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint channels;
+    uint origChannels;
+    uint epsBits;
+    uint groupsPerRow;
+} pc;
+
+float normalise(uint c, float x, float eps, bool useSkip) {
+    float mean = useSkip ? bnSkip[c] : bn2[c];
+    float var = useSkip ? bnSkip[pc.channels + c] : bn2[pc.channels + c];
+    float gamma = useSkip ? bnSkip[2u * pc.channels + c] : bn2[2u * pc.channels + c];
+    float beta = useSkip ? bnSkip[3u * pc.channels + c] : bn2[3u * pc.channels + c];
+    return (x - mean) * inversesqrt(var + eps) * gamma + beta;
+}
+
+void main() {
+    uint node = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                    gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (node >= pc.nodeCount) {
+        return;
+    }
+    float eps = uintBitsToFloat(pc.epsBits);
+    uint origBase = node * pc.origChannels;
+    for (uint c = 0u; c < pc.channels; c++) {
+        float skip = 0.0;
+        uint wbase = c * pc.origChannels;
+        for (uint i = 0u; i < pc.origChannels; i++) {
+            skip += skipWeight[wbase + i] * nodeOrig[origBase + i];
+        }
+        float a = normalise(c, convOut[node * pc.channels + c], eps, false);
+        float b = normalise(c, skip, eps, true);
+        nodeOut[node * pc.channels + c] = max(a + b, 0.0);
+    }
+}

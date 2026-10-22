@@ -1,0 +1,78 @@
+{
+ "pool_index": 1,
+ "voxel_size": [
+  0.01785714365541935,
+  0.02500000037252903,
+  1.0,
+  1.0
+ ],
+ "strides": [
+  1,
+  56,
+  2240,
+  2240
+ ],
+ "voxel_capacity": 6776,
+ "wh_inv": [
+  0.0031250000465661287,
+  0.004651162773370743
+ ],
+ "max_value": 0.0625,
+ "height": 215,
+ "width": 320,
+ "source": "positions/edges/pos_round/edge_attr official; 07_x_max simulated from block1's 19-channel input",
+ "sim_derived": true,
+ "n_in": 114696,
+ "n_clusters": 1753,
+ "n_edges_in": 1730235,
+ "n_edges_out": 8922,
+ "max_cluster_size": 827,
+ "channels": 19,
+ "note": "edge order in the device's CSR differs from the official column order; pooling dedups by bitmap, so only the edge SET matters",
+ "streams": {
+  "07_x_max": {
+   "shape": [
+    1753,
+    19
+   ],
+   "dtype": "float32",
+   "bytes": 133228,
+   "sha256_16": "a05044bb67dcf48f"
+  },
+  "06_pos_round": {
+   "shape": [
+    1753,
+    3
+   ],
+   "dtype": "float32",
+   "bytes": 21036,
+   "sha256_16": "970c95059a4f6f04"
+  },
+  "04_edge_dedup": {
+   "shape": [
+    2,
+    8922
+   ],
+   "dtype": "int32",
+   "bytes": 71376,
+   "sha256_16": "34d7d024f54edb1f"
+  },
+  "08_edge_attr": {
+   "shape": [
+    8922,
+    3
+   ],
+   "dtype": "float32",
+   "bytes": 107064,
+   "sha256_16": "fa5be57e20ae1e43"
+  },
+  "02_counts": {
+   "shape": [
+    1753
+   ],
+   "dtype": "int32",
+   "bytes": 7012,
+   "sha256_16": "e3a238aa511ff507"
+  }
+ }
+}

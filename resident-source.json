@@ -1,0 +1,23 @@
+{
+  "build": "<workspace>\\.dagr-runs\\resident-v1-0910",
+  "files": {
+    ".gitignore": "adb5418b34b10cc2940005dad0b89dc25bc6e79eddc96151920529a006a5fa7d",
+    "apply.py": "a829259e1dfd5c9f330dc1d842d2148d1bfe606ba362213559247faf4bb6a87d",
+    "build.ps1": "775823351936ef8e3a79590eb790ba35f1a3ca025acdf8b4dcd907b6de4673d2",
+    "DagrResidentPipelineDeviceTest.kt": "2d76ff025f8adb67c60011394642f2acd0bd6972c976617665119c16317948d8",
+    "dagr_resident_features_pool.comp": "9a76cf6e8442415a7d607729f6601225d8d68095280d3ab2252d1a8208a7a7ed",
+    "dagr_resident_features_validate.comp": "865f48141dfb3baee9ae7f9720e5d1ce83a424529770caa3ec7e5ced8937c822",
+    "dagr_resident_geometry_edges.comp": "e3db97596bbf98e83781628c2ed0ea1e664d32f76be17c8983315543a0d47209",
+    "dagr_resident_geometry_nodes.comp": "0e5110c3d436f90c6fe44be6f9b8f1ff70cbb0df4cf9966543636558ab833770",
+    "dagr_resident_geometry_scan.comp": "d8fdde1c18d2ebc28cba296264090df44f5a75d8b6039c436514e309b2d6df43",
+    "GEOMETRY_API.md": "41ce625a27f0be84b59a47e37f80c77cd82825cb67bb34c926bde4b8ed668912",
+    "ResidentFeatures.cpp.inc": "b40afacf5db589d4c74402a4a9ccc271307e0746e4314707756d83aaf6c698f5",
+    "ResidentGeometry.cpp.inc": "8d748c5673b84d20457594db443e2469157f86eb4cd8cfa0cd0074065b8d62d5",
+    "ResidentNetwork.cpp.inc": "b767d1f8057b5b9b0bd72dc3d87d9e5f25c06b1193c00f4a01e8983e21237343",
+    "ResidentNetworkJni.cpp.inc": "968e04a5dba615ba419ed4ec172a80941d59b5f0af65e152e762b96104175a6a",
+    "ResidentRgbSampling.cpp": "34741298533936d0222bec93d63848c661a541be437b9b1fdacb67a434abedac",
+    "ResidentRgbSampling.h": "c5bd6fd1a965c4e3d68cea8ad74162880eb495e01bc9f07b1659929558064654",
+    "run_resident.py": "67e8e8ffbe7e84a063e98c6370a3b6f015c21e4e6c2a91d9c4901050ffa7bbbb",
+    "test_run_resident.py": "fd73ffd0e93b6f5ef0e5800a929b6a145aa3632615c274b767d9322eace9fc60"
+  }
+}

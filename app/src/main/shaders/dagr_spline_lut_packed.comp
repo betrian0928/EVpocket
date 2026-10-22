@@ -1,0 +1,112 @@
+#version 450
+
+// The fused-offset SplineConv with several destination nodes per workgroup.
+//
+// dagr_spline_lut.comp gives every destination node a 64-thread workgroup and lets each
+// thread own one output channel. At layer 1 Cout is 16, so 48 of the 64 lanes return at the
+// top of main() and the kernel runs at a quarter of the occupancy the hardware could give it.
+// That is the largest single inefficiency in the block that is 87.9% of the network.
+//
+// This variant packs nodesPerGroup = 64 / Cout destinations into one workgroup: lane l
+// serves node (group * nodesPerGroup + l / Cout), channel (l % Cout). The arithmetic per
+// (node, channel) is IDENTICAL to the unpacked kernel, in the same order, so the two must
+// agree bit for bit -- which is what the A/B test asserts. Only the mapping of work to
+// lanes changes.
+//
+// Requires Cout to divide the lane count. The host checks that and refuses otherwise rather
+// than letting lanes straddle two nodes.
+
+// The workgroup width is a specialization constant: the host builds one pipeline at 64
+// lanes and one at 128 from this same SPIR-V, and the A/B decides which to ship.
+layout(local_size_x_id = 0) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer NodeIn {
+    float nodeIn[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodePos {
+    float nodePos[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer Edges {
+    int edges[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer NeighborCounts {
+    uint neighborCounts[];
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer OffsetLut {
+    float offsetLut[];
+};
+
+layout(set = 0, binding = 5, std430) readonly buffer RootWeight {
+    float rootWeight[];
+};
+
+layout(set = 0, binding = 6, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint inChannels;
+    uint outChannels;
+    uint radius;
+    uint maxNeighbors;
+    uint edgeStride;
+    uint widthBits;
+    uint heightBits;
+    uint groupsPerRow;
+    uint nodesPerGroup;   // lanes / outChannels, computed and validated on the host
+} pc;
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint slotInGroup = lane / pc.outChannels;
+    if (slotInGroup >= pc.nodesPerGroup) {
+        return;                                    // only when 64 % Cout != 0, refused on host
+    }
+    uint dst = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) * pc.nodesPerGroup +
+               slotInGroup;
+    if (dst >= pc.nodeCount) {
+        return;
+    }
+    uint c = lane % pc.outChannels;
+
+    float fw = uintBitsToFloat(pc.widthBits);
+    float fh = uintBitsToFloat(pc.heightBits);
+    int r = int(pc.radius);
+    int side = 2 * r + 1;
+
+    uint n = min(neighborCounts[dst], pc.maxNeighbors);
+    uint base = dst * pc.maxNeighbors;
+    vec2 pd = vec2(nodePos[3u * dst + 0u], nodePos[3u * dst + 1u]);
+
+    float acc = 0.0;
+    for (uint e = 0u; e < n; e++) {
+        int srcSigned = edges[base + e];
+        if (srcSigned < 0) {
+            continue;
+        }
+        uint src = uint(srcSigned);
+        if (src >= pc.nodeCount) {
+            continue;
+        }
+        vec2 ps = vec2(nodePos[3u * src + 0u], nodePos[3u * src + 1u]);
+        int dx = clamp(int(round((ps.x - pd.x) * fw)), -r, r);
+        int dy = clamp(int(round((ps.y - pd.y) * fh)), -r, r);
+        uint slot = uint((dx + r) * side + (dy + r));
+        uint wbase = slot * pc.inChannels * pc.outChannels + c;
+        uint xbase = src * pc.inChannels;
+        for (uint i = 0u; i < pc.inChannels; i++) {
+            acc += nodeIn[xbase + i] * offsetLut[wbase + i * pc.outChannels];
+        }
+    }
+    uint xbase = dst * pc.inChannels;
+    uint rbase = c * pc.inChannels;
+    for (uint i = 0u; i < pc.inChannels; i++) {
+        acc += rootWeight[rbase + i] * nodeIn[xbase + i];
+    }
+    nodeOut[dst * pc.outChannels + c] = acc;
+}

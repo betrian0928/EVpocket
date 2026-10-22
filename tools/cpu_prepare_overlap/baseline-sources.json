@@ -1,0 +1,17 @@
+{
+  "root": "D:\\BuildTemp\\dagr-runtime-0908\\app\\src\\main",
+  "files": [
+    {
+      "path": "cpp/dagr_engine.cpp",
+      "sha256": "02eb19f8bff5c7730c67322a11673f502ff6e73a006ea3e36ecc95da7e605958"
+    },
+    {
+      "path": "java/com/example/handyevent/DagrEventPipeline.kt",
+      "sha256": "200b4b92667c604a4e02f74893d84bf78878035000697147b5f6a155ce1fa2f7"
+    },
+    {
+      "path": "java/com/example/handyevent/DagrGraphNative.kt",
+      "sha256": "a766a71f662cdfedd7a622c1b1ecb377a5633d2d9d267938d1c94376c7ff6139"
+    }
+  ]
+}

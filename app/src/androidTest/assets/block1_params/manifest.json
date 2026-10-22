@@ -1,0 +1,87 @@
+{
+ "layer": "backbone.conv_block1 (the whole block)",
+ "radius": 4,
+ "grid": [
+  9,
+  9
+ ],
+ "kernel_size": 5,
+ "width": 320,
+ "height": 215,
+ "max_value": 0.03125,
+ "bn_eps": 1e-05,
+ "activation": "relu",
+ "in_channels": 19,
+ "mid_channels": 16,
+ "out_channels": 16,
+ "index_formula": "(dx + r) * (2*r+1) + (dy + r)   # dx is the SLOW axis",
+ "note": "BN rows are running_mean, running_var, gamma, beta; both convs are bias=False; the skip branch reads the block's ORIGINAL input, not the intermediate",
+ "source": "official dagr_s_50",
+ "sim_derived": false,
+ "streams": {
+  "LUT_conv2": {
+   "shape": [
+    81,
+    16,
+    16
+   ],
+   "dtype": "float32",
+   "bytes": 82944,
+   "sha256_16": "447711ee37348cff"
+  },
+  "R_conv1": {
+   "shape": [
+    16,
+    19
+   ],
+   "dtype": "float32",
+   "bytes": 1216,
+   "sha256_16": "3207115f943831b9"
+  },
+  "R_conv2": {
+   "shape": [
+    16,
+    16
+   ],
+   "dtype": "float32",
+   "bytes": 1024,
+   "sha256_16": "9b7d8f9d32f89cee"
+  },
+  "W_skip_lin": {
+   "shape": [
+    16,
+    19
+   ],
+   "dtype": "float32",
+   "bytes": 1216,
+   "sha256_16": "3486fd0724d5e5f7"
+  },
+  "BN1": {
+   "shape": [
+    4,
+    16
+   ],
+   "dtype": "float32",
+   "bytes": 256,
+   "sha256_16": "baeccaac55576cb3"
+  },
+  "BN2": {
+   "shape": [
+    4,
+    16
+   ],
+   "dtype": "float32",
+   "bytes": 256,
+   "sha256_16": "64281069f9377e93"
+  },
+  "BN_skip": {
+   "shape": [
+    4,
+    16
+   ],
+   "dtype": "float32",
+   "bytes": 256,
+   "sha256_16": "af50a54243db121a"
+  }
+ }
+}

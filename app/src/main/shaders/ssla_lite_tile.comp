@@ -1,0 +1,482 @@
+#version 450
+
+// One workgroup owns one active tile. Each layer now computes the full window-aggregate
+// MosAttention form rather than the earlier two-matrix gated recurrence:
+//
+//   x   = W_in * f            (layer 0; f = 6 aggregate tile features)  or previous output
+//   q   = Wq x ; v = Wv x ; g = sigmoid(Wg x)
+//   S   = clamp(g * S + v, -8, 8)         element-wise persistent state per tile per layer
+//   o   = q * S
+//   y   = Wo o + x                        residual
+//   out = LayerNorm(y) * gamma + beta
+//
+// This matches a trainable PyTorch forward (LinearAttention with the per-window aggregate
+// replacing the per-event scan; the +-8 state clamp must be mirrored there). Weights are
+// still seed-generated for parity/benchmark runs; a loading path replaces the seed later.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+const uint LOCAL_SIZE = 64u;
+const uint HEAD_CHANNELS = 5u;
+// Shared-memory working vectors bound this; the C++ side validates stateChannels against it.
+const uint MAX_CHANNELS = 128u;
+
+layout(set = 0, binding = 0, std430) readonly buffer ActiveTiles {
+    uint tileIds[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer InputFeatures {
+    float features[];
+};
+
+layout(set = 0, binding = 2, std430) buffer PersistentState {
+    float state[];
+};
+
+layout(set = 0, binding = 3, std430) buffer ScratchA {
+    float scratchA[];
+};
+
+layout(set = 0, binding = 4, std430) buffer ScratchB {
+    float scratchB[];
+};
+
+// Weights are binary16, two per uint. Every MAC needs a weight fetch and the matvecs are
+// fetch-bound, so halving weight traffic is the lever; accumulation stays fp32. The CPU
+// reference quantises identically (SslaLiteFp16), so parity still means something.
+layout(set = 0, binding = 5, std430) readonly buffer PackedWeights {
+    uint packedWeights[];
+};
+
+// Four consecutive weights from index `base` (base is always even: it is a multiple of the
+// channel count, which is a multiple of four).
+vec4 weightQuad(uint base) {
+    uint word = base >> 1u;
+    vec2 low = unpackHalf2x16(packedWeights[word]);
+    vec2 high = unpackHalf2x16(packedWeights[word + 1u]);
+    return vec4(low.x, low.y, high.x, high.y);
+}
+
+float weightAt(uint index) {
+    vec2 pair = unpackHalf2x16(packedWeights[index >> 1u]);
+    return (index & 1u) == 0u ? pair.x : pair.y;
+}
+
+layout(set = 0, binding = 6, std430) writeonly buffer LocalHead {
+    float head[];
+};
+
+// ── GPU front end (modes 2-4): aggregation moved off the CPU ─────────────────────────
+// Raw packed events for one window; scatter bins them straight at this stage's tile size.
+layout(set = 0, binding = 7, std430) readonly buffer RawEvents {
+    uint rawEvents[];
+};
+
+// Per-tile window accumulators, four ints per tile: count, polarity(+bias none, signed),
+// sum(x mod tile), sum(y mod tile). Cleared by vkCmdFillBuffer before each window.
+layout(set = 0, binding = 8, std430) buffer TileAccum {
+    int tileAccum[];
+};
+
+// [0] = active-tile counter; [4..6] = layer-pass indirect args; [8..10] = head indirect.
+layout(set = 0, binding = 9, std430) buffer FrontendControl {
+    uint control[];
+};
+
+// The compact pass appends here, so the buffers behind bindings 0 and 1 become outputs of
+// the front end and inputs of the (unchanged) layer passes. Aliased bindings with write
+// access replace the readonly views for modes 2-4.
+layout(set = 0, binding = 0, std430) buffer ActiveTilesRw {
+    uint tileIdsRw[];
+};
+layout(set = 0, binding = 1, std430) buffer InputFeaturesRw {
+    float featuresRw[];
+};
+
+layout(push_constant) uniform DispatchParams {
+    uint activeCount;
+    uint layer;
+    uint mode;
+    uint tileCount;
+    uint stateChannels;
+    uint featureChannels;
+    uint layerCount;
+    // Tiles processed per workgroup. One when channels stride (h > 48); 64/h otherwise,
+    // so narrow stages fill the wave and share one cooperative weight load per group.
+    uint tilesPerGroup;
+    uint gridX;
+    uint tileSizePx;
+    uint sensorWidth;
+    uint sensorHeight;
+    // Fused-frontend mode: the CPU submits before the active count exists, so the layer
+    // and head passes read it from control[0] instead of the push constant.
+    uint activeFromControl;
+} params;
+
+// Weight layout (single flat buffer, one xorshift stream fills it in this exact order):
+//   [Win h*F][for each layer: Wq|Wv|Wg|Wo each h*h][for each layer: gamma h | beta h]
+//   [headW 5*h][headB 5]
+uint winSize() { return params.stateChannels * params.featureChannels; }
+
+uint matBase(uint layer, uint kind) {
+    return winSize() +
+        (layer * 4u + kind) * params.stateChannels * params.stateChannels;
+}
+
+uint normBase(uint layer) {
+    return winSize() +
+        params.layerCount * 4u * params.stateChannels * params.stateChannels +
+        layer * 2u * params.stateChannels;
+}
+
+uint headWeightBase() {
+    return winSize() +
+        params.layerCount * 4u * params.stateChannels * params.stateChannels +
+        params.layerCount * 2u * params.stateChannels;
+}
+
+uint headBiasBase() {
+    return headWeightBase() + HEAD_CHANNELS * params.stateChannels;
+}
+
+shared float shX[MAX_CHANNELS];
+shared float shO[MAX_CHANNELS];
+shared float shRed[LOCAL_SIZE];
+// One layer's q|v|g|o matrices as packed halves. Sized per pipeline by a specialization
+// constant: shared memory is reserved per workgroup whether or not a path uses it, and a
+// worst-case allocation collapsed occupancy for every shape at once (measured 2-5x
+// regressions across the board, including shapes on the legacy path). Shapes without a
+// slot path get a single word.
+layout(constant_id = 0) const uint SH_W_WORDS = 1u;
+shared uint shW[SH_W_WORDS];
+// Per-slot LayerNorm statistics: mean and inverse stddev for up to five tiles per group.
+shared float shStat[12];
+
+float sigmoidClamped(float v);
+
+vec4 shQuad(uint base) {
+    uint word = base >> 1u;
+    vec2 low = unpackHalf2x16(shW[word]);
+    vec2 high = unpackHalf2x16(shW[word + 1u]);
+    return vec4(low.x, low.y, high.x, high.y);
+}
+
+/**
+ * Multi-tile layer pass for h <= 48. Lane (slot, c) owns channel c of the slot-th tile in
+ * this group; the four projection matrices are loaded into shared memory once per group
+ * and reused by every tile in it. At h=12 that is five tiles per weight fetch and 60 of
+ * 64 lanes busy, against one tile and 12 busy lanes on the strided path.
+ */
+void slotLayerPass(uint lane, uint effectiveActive) {
+    uint h = params.stateChannels;
+    uint slots = params.tilesPerGroup;
+    uint slot = lane / h;
+    uint c = lane - slot * h;
+    uint activeIndex = gl_WorkGroupID.x * slots + slot;
+    bool valid = slot < slots && activeIndex < effectiveActive;
+    uint slotBase = slot * h;
+    uint tile = valid ? tileIds[activeIndex] : 0u;
+
+    uint matWords = 2u * h * h;
+    uint layerWordBase = matBase(params.layer, 0u) >> 1u;
+    for (uint w = lane; w < matWords; w += LOCAL_SIZE) {
+        shW[w] = packedWeights[layerWordBase + w];
+    }
+    barrier();
+
+    if (valid) {
+        float x;
+        if (params.layer == 0u) {
+            x = 0.0;
+            uint base = c * params.featureChannels;
+            for (uint i = 0u; i < params.featureChannels; ++i) {
+                x += weightAt(base + i) * features[activeIndex * params.featureChannels + i];
+            }
+        } else {
+            uint index = activeIndex * h + c;
+            x = ((params.layer - 1u) & 1u) == 0u ? scratchA[index] : scratchB[index];
+        }
+        shX[slotBase + c] = x;
+    }
+    barrier();
+
+    if (valid) {
+        uint qBase = c * h;
+        uint vBase = (h + c) * h;
+        uint gBase = (2u * h + c) * h;
+        float q = 0.0;
+        float v = 0.0;
+        float g = 0.0;
+        for (uint i = 0u; i < h; i += 4u) {
+            vec4 xv = vec4(shX[slotBase + i], shX[slotBase + i + 1u],
+                           shX[slotBase + i + 2u], shX[slotBase + i + 3u]);
+            q += dot(shQuad(qBase + i), xv);
+            v += dot(shQuad(vBase + i), xv);
+            g += dot(shQuad(gBase + i), xv);
+        }
+        uint stateIndex = (params.layer * params.tileCount + tile) * h + c;
+        float nextState = clamp(sigmoidClamped(g) * state[stateIndex] + v, -8.0, 8.0);
+        state[stateIndex] = nextState;
+        shO[slotBase + c] = q * nextState;
+    }
+    barrier();
+
+    if (valid) {
+        uint oBase = (3u * h + c) * h;
+        float y = 0.0;
+        for (uint i = 0u; i < h; i += 4u) {
+            y += dot(shQuad(oBase + i),
+                     vec4(shO[slotBase + i], shO[slotBase + i + 1u],
+                          shO[slotBase + i + 2u], shO[slotBase + i + 3u]));
+        }
+        shX[slotBase + c] = y + shX[slotBase + c];
+    }
+    barrier();
+
+    // LayerNorm statistics by the slot leader: h is at most 48, so a serial sum by one
+    // lane is cheaper than staging a segmented tree, and the order matches the CPU
+    // reference exactly.
+    if (valid && c == 0u) {
+        float mean = 0.0;
+        for (uint i = 0u; i < h; ++i) mean += shX[slotBase + i];
+        mean /= float(h);
+        float variance = 0.0;
+        for (uint i = 0u; i < h; ++i) {
+            float d = shX[slotBase + i] - mean;
+            variance += d * d;
+        }
+        variance /= float(h);
+        shStat[slot * 2u] = mean;
+        shStat[slot * 2u + 1u] = inversesqrt(variance + 1e-5);
+    }
+    barrier();
+
+    if (valid) {
+        uint gammaBase = normBase(params.layer);
+        float normalized = (shX[slotBase + c] - shStat[slot * 2u]) * shStat[slot * 2u + 1u];
+        float result = weightAt(gammaBase + c) * normalized + weightAt(gammaBase + h + c);
+        uint index = activeIndex * h + c;
+        if ((params.layer & 1u) == 0u) scratchA[index] = result;
+        else scratchB[index] = result;
+    }
+}
+
+float sigmoidClamped(float v) {
+    return 1.0 / (1.0 + exp(-clamp(v, -10.0, 10.0)));
+}
+
+// Uniform-control-flow reduction over shRed[0..LOCAL_SIZE); every lane must arrive.
+float reduceSum(uint lane, float partial) {
+    shRed[lane] = partial;
+    for (uint offset = LOCAL_SIZE / 2u; offset > 0u; offset >>= 1u) {
+        barrier();
+        if (lane < offset) shRed[lane] += shRed[lane + offset];
+    }
+    barrier();
+    float total = shRed[0];
+    barrier();
+    return total;
+}
+
+void layerPass(uint activeIndex, uint lane) {
+    uint h = params.stateChannels;
+    uint tile = tileIds[activeIndex];
+
+    // 1. x into shared memory: input projection at layer 0, previous output otherwise.
+    for (uint c = lane; c < h; c += LOCAL_SIZE) {
+        float x;
+        if (params.layer == 0u) {
+            x = 0.0;
+            uint base = c * params.featureChannels;
+            for (uint i = 0u; i < params.featureChannels; ++i) {
+                x += weightAt(base + i) * features[activeIndex * params.featureChannels + i];
+            }
+        } else {
+            uint index = activeIndex * h + c;
+            x = ((params.layer - 1u) & 1u) == 0u ? scratchA[index] : scratchB[index];
+        }
+        shX[c] = x;
+    }
+    barrier();
+
+    // 2. q/v/g projections, element-wise recurrence, o = q * S.
+    for (uint c = lane; c < h; c += LOCAL_SIZE) {
+        uint qBase = matBase(params.layer, 0u) + c * h;
+        uint vBase = matBase(params.layer, 1u) + c * h;
+        uint gBase = matBase(params.layer, 2u) + c * h;
+        float q = 0.0;
+        float v = 0.0;
+        float g = 0.0;
+        // Four scalar loads per operand collapse into one vec4 load after compilation; the
+        // scalar loop issued one load per MAC and reached ~2% of the ALU peak.
+        for (uint i = 0u; i < h; i += 4u) {
+            vec4 x = vec4(shX[i], shX[i + 1u], shX[i + 2u], shX[i + 3u]);
+            q += dot(weightQuad(qBase + i), x);
+            v += dot(weightQuad(vBase + i), x);
+            g += dot(weightQuad(gBase + i), x);
+        }
+        uint stateIndex = (params.layer * params.tileCount + tile) * h + c;
+        float nextState = clamp(sigmoidClamped(g) * state[stateIndex] + v, -8.0, 8.0);
+        state[stateIndex] = nextState;
+        shO[c] = q * nextState;
+    }
+    barrier();
+
+    // 3. y = Wo o + x (residual). y overwrites shX: each lane only reads its own shX[c]
+    //    plus the fully-barriered shO, so the in-place update is race-free.
+    for (uint c = lane; c < h; c += LOCAL_SIZE) {
+        uint oBase = matBase(params.layer, 3u) + c * h;
+        float y = 0.0;
+        for (uint i = 0u; i < h; i += 4u) {
+            y += dot(weightQuad(oBase + i), vec4(shO[i], shO[i + 1u], shO[i + 2u], shO[i + 3u]));
+        }
+        shX[c] = y + shX[c];
+    }
+    barrier();
+
+    // 4. LayerNorm over the channel dimension.
+    float partial = 0.0;
+    for (uint c = lane; c < h; c += LOCAL_SIZE) partial += shX[c];
+    float mean = reduceSum(lane, partial) / float(h);
+    partial = 0.0;
+    for (uint c = lane; c < h; c += LOCAL_SIZE) {
+        float d = shX[c] - mean;
+        partial += d * d;
+    }
+    float variance = reduceSum(lane, partial) / float(h);
+    float invStd = inversesqrt(variance + 1e-5);
+    uint gammaBase = normBase(params.layer);
+    for (uint c = lane; c < h; c += LOCAL_SIZE) {
+        float normalized = (shX[c] - mean) * invStd;
+        float result = weightAt(gammaBase + c) * normalized + weightAt(gammaBase + h + c);
+        uint index = activeIndex * h + c;
+        if ((params.layer & 1u) == 0u) scratchA[index] = result;
+        else scratchB[index] = result;
+    }
+}
+
+void updateHead(uint activeIndex, uint outputChannel) {
+    uint h = params.stateChannels;
+    uint finalScratchIndex = activeIndex * h;
+    uint weightIndex = headWeightBase() + outputChannel * h;
+    float value = weightAt(headBiasBase() + outputChannel);
+    // The last layer is layerCount-1 and alternates buffers, so the final activation is
+    // in ScratchA only for an odd layer count.
+    bool finalInA = ((params.layerCount - 1u) & 1u) == 0u;
+    for (uint channel = 0u; channel < h; channel += 4u) {
+        vec4 activation = finalInA
+            ? vec4(scratchA[finalScratchIndex + channel],
+                   scratchA[finalScratchIndex + channel + 1u],
+                   scratchA[finalScratchIndex + channel + 2u],
+                   scratchA[finalScratchIndex + channel + 3u])
+            : vec4(scratchB[finalScratchIndex + channel],
+                   scratchB[finalScratchIndex + channel + 1u],
+                   scratchB[finalScratchIndex + channel + 2u],
+                   scratchB[finalScratchIndex + channel + 3u]);
+        value += dot(weightQuad(weightIndex + channel), activation);
+    }
+    head[activeIndex * HEAD_CHANNELS + outputChannel] =
+        outputChannel == 0u ? sigmoidClamped(value) : value;
+}
+
+// mode 2: one thread per event, atomically binned at this stage's tile size.
+void scatterEvents(uint eventIndex) {
+    uint packed = rawEvents[eventIndex];
+    uint x = packed >> 11u;
+    uint y = (packed >> 1u) & 0x3FFu;
+    uint tile = (y / params.tileSizePx) * params.gridX + (x / params.tileSizePx);
+    uint base = tile * 4u;
+    atomicAdd(tileAccum[base], 1);
+    atomicAdd(tileAccum[base + 1u], (packed & 1u) != 0u ? 1 : -1);
+    atomicAdd(tileAccum[base + 2u], int(x % params.tileSizePx));
+    atomicAdd(tileAccum[base + 3u], int(y % params.tileSizePx));
+}
+
+// mode 3: one thread per tile. A tile is active when any of its 3x3 neighbourhood saw an
+// event; its features are the count-weighted merge over those neighbours, mirroring
+// buildDescriptor: each event-carrying tile plays the seed role for its neighbourhood.
+void featureCompact(uint tile) {
+    uint gridX = params.gridX;
+    uint gridY = params.tileCount / gridX;
+    int tx = int(tile % gridX);
+    int ty = int(tile / gridX);
+    float total = 0.0;
+    float polarity = 0.0;
+    float cx = 0.0;
+    float cy = 0.0;
+    float relX = 0.0;
+    float relY = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int ny = ty + dy;
+        if (ny < 0 || ny >= int(gridY)) continue;
+        for (int dx = -1; dx <= 1; ++dx) {
+            int nx = tx + dx;
+            if (nx < 0 || nx >= int(gridX)) continue;
+            uint neighbour = uint(ny) * gridX + uint(nx);
+            int count = tileAccum[neighbour * 4u];
+            if (count <= 0) continue;
+            float fcount = float(count);
+            total += fcount;
+            polarity += float(tileAccum[neighbour * 4u + 1u]);
+            // Edge tiles are clipped, so the centroid normalises by the real extent.
+            float tileW = float(min(params.tileSizePx,
+                params.sensorWidth - uint(nx) * params.tileSizePx));
+            float tileH = float(min(params.tileSizePx,
+                params.sensorHeight - uint(ny) * params.tileSizePx));
+            cx += ((float(tileAccum[neighbour * 4u + 2u]) / fcount) + 0.5) / tileW * fcount;
+            cy += ((float(tileAccum[neighbour * 4u + 3u]) / fcount) + 0.5) / tileH * fcount;
+            relX += float(-dx) * fcount;
+            relY += float(-dy) * fcount;
+        }
+    }
+    if (total <= 0.0) return;
+    uint slot = atomicAdd(control[0], 1u);
+    tileIdsRw[slot] = tile;
+    uint base = slot * 6u;
+    featuresRw[base] = log(1.0 + total);
+    featuresRw[base + 1u] = polarity / total;
+    featuresRw[base + 2u] = cx / total;
+    featuresRw[base + 3u] = cy / total;
+    featuresRw[base + 4u] = relX / total;
+    featuresRw[base + 5u] = relY / total;
+}
+
+// mode 4: single thread converts the counter into the two indirect dispatches.
+void prepareIndirect() {
+    uint activeTotal = control[0];
+    uint slots = params.tilesPerGroup;
+    control[4] = (activeTotal + slots - 1u) / max(slots, 1u);
+    control[5] = 1u;
+    control[6] = 1u;
+    control[8] = activeTotal;
+    control[9] = 1u;
+    control[10] = 1u;
+}
+
+void main() {
+    uint activeIndex = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint globalIndex = activeIndex * LOCAL_SIZE + lane;
+
+    if (params.mode == 2u) {
+        if (globalIndex < params.activeCount) scatterEvents(globalIndex);
+        return;
+    }
+    if (params.mode == 3u) {
+        if (globalIndex < params.tileCount) featureCompact(globalIndex);
+        return;
+    }
+    if (params.mode == 4u) {
+        if (globalIndex == 0u) prepareIndirect();
+        return;
+    }
+
+    uint effectiveActive = params.activeFromControl != 0u ? control[0] : params.activeCount;
+    if (params.mode == 0u) {
+        if (params.tilesPerGroup > 1u) {
+            slotLayerPass(lane, effectiveActive);
+        } else if (activeIndex < effectiveActive) {
+            layerPass(activeIndex, lane);
+        }
+    } else if (params.mode == 1u && lane < HEAD_CHANNELS && activeIndex < effectiveActive) {
+        updateHead(activeIndex, lane);
+    }
+}

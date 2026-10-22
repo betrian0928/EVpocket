@@ -1,0 +1,73 @@
+#version 450
+
+// A tiled GEMM, here only to find out what this device can actually do.
+//
+// The layer kernel as written reaches 128 GFLOP/s at an arithmetic intensity of 0.5 FLOP per
+// byte: every lane loads a weight, spends it on one multiply-accumulate and drops it, because
+// each event is projected on its own. Batching the projections would raise that intensity,
+// but by how much depends on what a well-shaped matrix product gets here -- and guessing that
+// is how the last three optimisations were chosen and lost. So: measure first.
+//
+// C = A * B, A is M x K row-major, B is K x N row-major, one 32x32 output tile per workgroup
+// with K walked in 32-wide steps staged through shared memory. Each thread keeps a 2x2
+// register tile, so a staged value is spent four times rather than once.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+const uint TILE = 32u;
+
+layout(set = 0, binding = 0, std430) readonly buffer MatA { float a[]; };
+layout(set = 0, binding = 1, std430) readonly buffer MatB { float b[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer MatC { float c[]; };
+
+layout(push_constant) uniform Params { uint M, N, K, pad; } params;
+
+// Do not pad these rows to skew shared-memory banks: measured, it costs 31% in fp32
+// (194 -> 134 GFLOP/s) and changes nothing in fp16, so there is no conflict here to fix and
+// the odd stride only breaks the wide aligned shared reads the compiler was doing.
+shared float tileA[TILE][TILE];
+shared float tileB[TILE][TILE];
+
+void main() {
+    const uint row0 = gl_WorkGroupID.y * TILE + gl_LocalInvocationID.y * 2u;
+    const uint col0 = gl_WorkGroupID.x * TILE + gl_LocalInvocationID.x * 2u;
+    const uint ly = gl_LocalInvocationID.y;
+    const uint lx = gl_LocalInvocationID.x;
+
+    float acc00 = 0.0, acc01 = 0.0, acc10 = 0.0, acc11 = 0.0;
+
+    for (uint k0 = 0u; k0 < params.K; k0 += TILE) {
+        // Every thread stages a 2x2 patch of each operand tile; trip counts are uniform
+        // across the workgroup, so the barriers below are reached by every invocation.
+        for (uint dy = 0u; dy < 2u; ++dy) {
+            for (uint dx = 0u; dx < 2u; ++dx) {
+                const uint ar = gl_WorkGroupID.y * TILE + ly * 2u + dy;
+                const uint ac = k0 + lx * 2u + dx;
+                tileA[ly * 2u + dy][lx * 2u + dx] =
+                    (ar < params.M && ac < params.K) ? a[ar * params.K + ac] : 0.0;
+                const uint br = k0 + ly * 2u + dy;
+                const uint bc = gl_WorkGroupID.x * TILE + lx * 2u + dx;
+                tileB[ly * 2u + dy][lx * 2u + dx] =
+                    (br < params.K && bc < params.N) ? b[br * params.N + bc] : 0.0;
+            }
+        }
+        barrier();
+
+        for (uint kk = 0u; kk < TILE; ++kk) {
+            const float a0 = tileA[ly * 2u][kk];
+            const float a1 = tileA[ly * 2u + 1u][kk];
+            const float b0 = tileB[kk][lx * 2u];
+            const float b1 = tileB[kk][lx * 2u + 1u];
+            acc00 += a0 * b0;
+            acc01 += a0 * b1;
+            acc10 += a1 * b0;
+            acc11 += a1 * b1;
+        }
+        barrier();
+    }
+
+    if (row0 < params.M && col0 < params.N) c[row0 * params.N + col0] = acc00;
+    if (row0 < params.M && col0 + 1u < params.N) c[row0 * params.N + col0 + 1u] = acc01;
+    if (row0 + 1u < params.M && col0 < params.N) c[(row0 + 1u) * params.N + col0] = acc10;
+    if (row0 + 1u < params.M && col0 + 1u < params.N)
+        c[(row0 + 1u) * params.N + col0 + 1u] = acc11;
+}

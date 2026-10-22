@@ -1,0 +1,74 @@
+#version 450
+
+// The residual block's tail with one LANE per (node, output channel) instead of one thread
+// per node looping over all channels.
+//
+// dagr_block_epilogue.comp runs 114,696 threads that each do a 16 x 19 GEMV serially and
+// costs 4.2 ms for 35 MMAC -- the same occupancy problem the packed conv kernel fixed.
+// Here lanes/channels nodes share a workgroup and each lane computes exactly one output:
+//     out[node, c] = relu( BN2(convOut[node, c]) + BN_skip( sum_i W_skip[c, i] * x0[node, i] ) )
+// The per-(node, c) arithmetic and its order are identical to the unpacked kernel, so the
+// output is bit-identical; only the lane mapping changes.
+
+layout(local_size_x_id = 0) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer ConvOut {
+    float convOut[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer NodeOrig {
+    float nodeOrig[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer SkipWeight {
+    float skipWeight[];
+};
+
+layout(set = 0, binding = 3, std430) readonly buffer Bn2 {
+    float bn2[];
+};
+
+layout(set = 0, binding = 4, std430) readonly buffer BnSkip {
+    float bnSkip[];
+};
+
+layout(set = 0, binding = 5, std430) writeonly buffer NodeOut {
+    float nodeOut[];
+};
+
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint channels;
+    uint origChannels;
+    uint epsBits;
+    uint groupsPerRow;
+    uint nodesPerGroup;
+} pc;
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint slotInGroup = lane / pc.channels;
+    if (slotInGroup >= pc.nodesPerGroup) {
+        return;
+    }
+    uint node = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) * pc.nodesPerGroup +
+                slotInGroup;
+    if (node >= pc.nodeCount) {
+        return;
+    }
+    uint c = lane % pc.channels;
+    float eps = uintBitsToFloat(pc.epsBits);
+
+    float skip = 0.0;
+    uint wbase = c * pc.origChannels;
+    uint origBase = node * pc.origChannels;
+    for (uint i = 0u; i < pc.origChannels; i++) {
+        skip += skipWeight[wbase + i] * nodeOrig[origBase + i];
+    }
+    float x = convOut[node * pc.channels + c];
+    float a = (x - bn2[c]) * inversesqrt(bn2[pc.channels + c] + eps) * bn2[2u * pc.channels + c] +
+              bn2[3u * pc.channels + c];
+    float b = (skip - bnSkip[c]) * inversesqrt(bnSkip[pc.channels + c] + eps) *
+                  bnSkip[2u * pc.channels + c] + bnSkip[3u * pc.channels + c];
+    nodeOut[node * pc.channels + c] = max(a + b, 0.0);
+}

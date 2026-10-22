@@ -1,0 +1,86 @@
+#version 450
+
+// The YOLOX head over the dense stride-8 grid: two folded 1x1 convolutions with SiLU, then
+// the cls, reg and obj predictions. Raw outputs -- tx, ty, log w, log h, objectness logit,
+// class logits -- because the decode on top is deterministic arithmetic better checked on its
+// own than folded into a tolerance.
+//
+// One cell per workgroup, one lane per output channel. It runs here rather than on the host
+// not because it is heavy but because it is fixed: at 1452 cells and 19k multiply-accumulates
+// each, it cost 14 ms of every window regardless of how few events that window held, which is
+// a third of the budget for a window that has to fit inside 40 ms. It is also the one part of
+// the pipeline that is trivially parallel -- every cell is independent -- and an attempt to
+// spread it over host threads instead lost to the cost of creating them.
+
+layout(local_size_x_id = 0) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer HeadWeights { float weights[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Grid { float grid[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer HeadOut { float headOut[]; };
+
+layout(push_constant) uniform Params {
+    uint cells;
+    uint width;        // head channel width, 96
+    uint classes;
+    uint clsConvW;     // float offsets into weights
+    uint clsConvB;
+    uint regConvW;
+    uint regConvB;
+    uint clsPredW;
+    uint clsPredB;
+    uint regPredW;
+    uint regPredB;
+    uint objPredW;
+    uint objPredB;
+    uint pad;
+} params;
+
+shared float clsFeat[128];
+shared float regFeat[128];
+
+void main() {
+    const uint cell = gl_WorkGroupID.x;
+    if (cell >= params.cells) return;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint width = params.width;
+    const uint base = cell * width;
+
+    // Conv, bias, SiLU. Weights are row-major (out, in) and every lane owns one output row.
+    float accCls = 0.0;
+    float accReg = 0.0;
+    for (uint j = 0u; j < width; ++j) {
+        const float v = grid[base + j];
+        accCls += weights[params.clsConvW + lane * width + j] * v;
+        accReg += weights[params.regConvW + lane * width + j] * v;
+    }
+    accCls += weights[params.clsConvB + lane];
+    accReg += weights[params.regConvB + lane];
+    clsFeat[lane] = accCls / (1.0 + exp(-accCls));
+    regFeat[lane] = accReg / (1.0 + exp(-accReg));
+    barrier();
+
+    // The prediction heads are 4 + 1 + classes rows against width inputs, far fewer rows than
+    // lanes, so one lane per row and the rest idle for this step.
+    const uint channels = 5u + params.classes;
+    if (lane < channels) {
+        float acc = 0.0;
+        if (lane < 4u) {
+            for (uint j = 0u; j < width; ++j) {
+                acc += weights[params.regPredW + lane * width + j] * regFeat[j];
+            }
+            acc += weights[params.regPredB + lane];
+        } else if (lane == 4u) {
+            for (uint j = 0u; j < width; ++j) {
+                acc += weights[params.objPredW + j] * regFeat[j];
+            }
+            acc += weights[params.objPredB];
+        } else {
+            const uint c = lane - 5u;
+            for (uint j = 0u; j < width; ++j) {
+                acc += weights[params.clsPredW + c * width + j] * clsFeat[j];
+            }
+            acc += weights[params.clsPredB + c];
+        }
+        headOut[cell * channels + lane] = acc;
+    }
+}

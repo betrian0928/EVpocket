@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">EVpocket</string>
+    <string name="mlpf_mode_bypass">MLPF · 旁路</string>
+    <string name="mlpf_mode_shadow">MLPF · 测量</string>
+    <string name="mlpf_mode_filter">MLPF · 过滤</string>
+    <string name="mlpf_mode_switch_description">切换 MLPF 回放基准模式</string>
+    <string name="mlpf_mode_bypass_description">MLPF 已旁路，点击进入只测量模式</string>
+    <string name="mlpf_mode_shadow_description">MLPF 正在测量但不改变画面，点击过滤事件</string>
+    <string name="mlpf_mode_filter_description">MLPF 正在过滤事件，点击回到旁路</string>
+    <string name="mlpf_stats_waiting">MLPF 等待事件</string>
+    <string name="mlpf_stats_bypass">旁路基线 · 不执行模型</string>
+    <string name="mlpf_timestamp_regressions"> · 时间回退 %1$d</string>
+    <string name="mlpf_stats_format">%1$.2f MEv/s · 实时 %2$.1f× · 保留 %3$.1f%% · p95 %4$.2f ms%5$s</string>
+</resources>

@@ -1,0 +1,36 @@
+{
+ "layer": "backbone.conv_block1.conv_block1.conv",
+ "radius": 4,
+ "grid": [
+  9,
+  9
+ ],
+ "in_channels": 19,
+ "out_channels": 16,
+ "kernel_size": 5,
+ "width": 320,
+ "height": 215,
+ "max_value": 0.03125,
+ "index_formula": "(dx + r) * (2*r+1) + (dy + r)   # dx is the SLOW axis, matching upstream lut_weights[dx_index, dy_index]",
+ "shape": [
+  81,
+  19,
+  16
+ ],
+ "dtype": "float32",
+ "bytes": 98496,
+ "sha256_16": "14b0b39a7178cb6c",
+ "streams": {
+  "LUT_layer1": {
+   "shape": [
+    81,
+    19,
+    16
+   ],
+   "dtype": "float32",
+   "sha256_16": "14b0b39a7178cb6c",
+   "bytes": 98496,
+   "note": "fused (Cin,Cout) matrix per integer offset"
+  }
+ }
+}

@@ -1,0 +1,74 @@
+#version 450
+#extension GL_EXT_spirv_intrinsics : require
+
+// Same guarded FP32 arithmetic contract as dagr_image_sample_taps.comp.
+// The caller must require shaderRoundingModeRTEFloat32 / SPV_KHR_float_controls,
+// prepare taps with dagr_image_gpu::prepareTaps for these exact positions, and
+// select the original CPU sampler when classifyArithmetic reports any reason.
+spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [4467], 4462, 32);
+
+// First-layer input is [polarity, image16, normalized x, normalized y]. Geometry,
+// graph construction and polarity interpretation remain entirely with the caller.
+// Dispatch ceil(N*19/64) in the engine's usual 2D grid. The caller validates every
+// active span and product, immutable CHW dimensions, tap indices, and N*19 <= UINT_MAX.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer ImageInput {
+    float feature[];             // fixed [16,108,160], CHW
+};
+struct TapRecord { ivec4 pixel; vec4 weight; };
+layout(set = 0, binding = 1, std430) readonly buffer Taps {
+    TapRecord taps[];             // 32 bytes/node; NW, NE, SW, SE
+};
+layout(set = 0, binding = 2, std430) readonly buffer NodePositions {
+    uint positionBits[];          // fp32 [N,3], copied without FP arithmetic
+};
+layout(set = 0, binding = 3, std430) readonly buffer NodePolarity {
+    uint polarityBits[];          // fp32 [N], already in original model encoding
+};
+layout(set = 0, binding = 4, std430) writeonly buffer Block1Input {
+    uint outputBits[];            // fp32 [N,19]
+};
+layout(push_constant) uniform Constants {
+    uint nodeCount;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint index = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                     gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (index >= pc.nodeCount * 19u) return;
+    uint node = index / 19u;
+    uint column = index % 19u;
+    if (column == 0u) {
+        outputBits[index] = polarityBits[node];
+        return;
+    }
+    if (column >= 17u) {
+        outputBits[index] = positionBits[node * 3u + column - 17u];
+        return;
+    }
+    uint base = (column - 1u) * (108u * 160u);
+    TapRecord t = taps[node];
+    precise float value = 0.0;
+    if (t.pixel.x >= 0) {
+        precise float product = feature[base + uint(t.pixel.x)] * t.weight.x;
+        value = value + product;
+    }
+    if (t.pixel.y >= 0) {
+        precise float product = feature[base + uint(t.pixel.y)] * t.weight.y;
+        value = value + product;
+    }
+    if (t.pixel.z >= 0) {
+        precise float product = feature[base + uint(t.pixel.z)] * t.weight.z;
+        value = value + product;
+    }
+    if (t.pixel.w >= 0) {
+        precise float product = feature[base + uint(t.pixel.w)] * t.weight.w;
+        value = value + product;
+    }
+    // The original RTE loop starts at +0. Restore its exact-zero sign if the
+    // driver elides that addition. Raw polarity/coordinate copies bypass this.
+    uint bits = floatBitsToUint(value);
+    outputBits[index] = (bits & 0x7fffffffu) == 0u ? 0u : bits;
+}

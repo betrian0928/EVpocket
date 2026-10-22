@@ -1,0 +1,67 @@
+#version 450
+
+// Geometry edge construction, without a CPU COO-to-incoming bridge between
+// pools. Input kind 0 is block1's incoming slots; kind 1 is upstream sorted COO.
+layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
+layout(set=0,binding=0,std430) readonly buffer Inverse { uint inv[]; };
+layout(set=0,binding=1,std430) readonly buffer InputEdges { int inputEdges[]; };
+layout(set=0,binding=2,std430) readonly buffer InputMeta { uint inputMeta[]; };
+layout(set=0,binding=3,std430) readonly buffer Positions { float positions[]; };
+layout(set=0,binding=4,std430) buffer Bitmap { uint bitmap[]; };
+layout(set=0,binding=5,std430) writeonly buffer RowCounts { uint rowCounts[]; };
+layout(set=0,binding=6,std430) readonly buffer RowBases { uint rowBases[]; };
+layout(set=0,binding=7,std430) writeonly buffer Edges { int edges[]; };
+layout(set=0,binding=8,std430) buffer Meta { uint meta[]; };
+layout(push_constant) uniform Constants {
+    uint mode; // 0 flags, 1 row counts, 2 sorted COO emission
+    uint inputKind;
+    uint inputCapacity;
+    uint inputEdgeCapacity;
+    uint inputEdgeStride;
+    uint inputNeighbors;
+    uint clusterCapacity;
+    uint wordsPerRow;
+    uint maxEdges;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    if(inputMeta[3]!=0u) { if(gl_LocalInvocationIndex==0u) atomicMax(meta[3],8u); return; }
+    uint n=inputMeta[0], clusters=meta[0];
+    if(n>pc.inputCapacity || clusters>pc.clusterCapacity) { atomicMax(meta[3],4u); return; }
+    uint index=(gl_WorkGroupID.y*pc.groupsPerRow+gl_WorkGroupID.x)*64u+gl_LocalInvocationID.x;
+    if(pc.mode==0u) {
+        uint length=pc.inputKind==0u?n*pc.inputNeighbors:inputMeta[2];
+        if(length>pc.inputEdgeCapacity) { atomicMax(meta[3],6u); return; }
+        if(index>=length) return;
+        int src=inputEdges[index];
+        if(src<0 && pc.inputKind==0u) return; // unused original graph slot
+        int dst=inputEdges[pc.inputEdgeStride+index];
+        if(src<0 || dst<0 || uint(src)>=n || uint(dst)>=n) { atomicMax(meta[3],6u); return; }
+        uint a=inv[uint(src)],b=inv[uint(dst)];
+        if(a>=clusters || b>=clusters) { atomicMax(meta[3],6u); return; }
+        if(a!=b) atomicOr(bitmap[a*pc.wordsPerRow+(b>>5u)],1u<<(b&31u));
+        return;
+    }
+    if(index>=clusters) return;
+    if(pc.mode==1u) {
+        uint count=0u;
+        for(uint w=0u;w<pc.wordsPerRow;++w) count+=uint(bitCount(bitmap[index*pc.wordsPerRow+w]));
+        rowCounts[index]=count; return;
+    }
+    if(pc.mode==2u) {
+        uint cursor=rowBases[index];
+        for(uint w=0u;w<pc.wordsPerRow;++w) {
+            uint word=bitmap[index*pc.wordsPerRow+w];
+            while(word!=0u) {
+                uint dst=w*32u+uint(findLSB(word));
+                if(cursor>=pc.maxEdges || dst>=clusters) { atomicMax(meta[3],3u); return; }
+                // Exactly the original (source,destination) lexicographic order.
+                edges[cursor]=int(index);
+                edges[pc.maxEdges+cursor]=int(dst);
+                ++cursor;
+                word&=word-1u;
+            }
+        }
+    }
+}

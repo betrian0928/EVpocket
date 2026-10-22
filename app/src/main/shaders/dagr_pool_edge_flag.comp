@@ -1,0 +1,60 @@
+#version 450
+
+// Pooling K6: remap every edge to cluster ids, drop self loops, and set one bit per
+// surviving (src, dst) pair.
+//
+// The bitmap replaces a sort. Upstream is `edge_index.unique(dim=-1)`, which deduplicates
+// AND returns the columns in lexicographic order; reading a bitmap indexed by
+// src * clusterCount + dst back in ascending index reproduces exactly that order, with the
+// dedup being the bit itself. Verified column-for-column against all three pooling goldens.
+//
+// Cost is clusterCount^2 bits: 377 KiB at pool1's 1753 clusters, 32 KiB at pool2, 3 KiB at
+// pool3. The quadratic bound is real, so the host checks it against a configured capacity
+// instead of assuming a pooling layer will always be this small.
+//
+// Input is the destination-keyed CSR the graph shader writes -- fixed stride, -1 in unused
+// slots -- so this iterates slots, not a compacted edge list.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer Inv {
+    uint inv[];
+};
+
+layout(set = 0, binding = 1, std430) readonly buffer Edges {
+    int edges[];
+};
+
+layout(set = 0, binding = 2, std430) buffer Bitmap {
+    uint bitmap[];
+};
+
+layout(push_constant) uniform Constants {
+    uint slotCount;       // edgeStride: nodes * maxNeighbors
+    uint nodeCount;
+    uint edgeStride;
+    uint wordsPerRow;
+    uint groupsPerRow;
+} pc;
+
+void main() {
+    uint slot = (gl_WorkGroupID.y * pc.groupsPerRow + gl_WorkGroupID.x) *
+                    gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (slot >= pc.slotCount) {
+        return;
+    }
+    int src = edges[slot];
+    if (src < 0) {
+        return;                                  // sentinel: an unfilled neighbour slot
+    }
+    int dst = edges[pc.edgeStride + slot];
+    if (dst < 0 || uint(src) >= pc.nodeCount || uint(dst) >= pc.nodeCount) {
+        return;
+    }
+    uint a = inv[uint(src)];
+    uint b = inv[uint(dst)];
+    if (a == b) {
+        return;                                  // self loop, dropped before the dedup
+    }
+    atomicOr(bitmap[a * pc.wordsPerRow + (b >> 5u)], 1u << (b & 31u));
+}
