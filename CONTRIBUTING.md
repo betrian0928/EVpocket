@@ -14,7 +14,7 @@
 ## 本地检查
 
 ```bash
-./gradlew testDebugUnitTest lintDebug assembleDebug
+./gradlew :core:test :desktop:test testDebugUnitTest lintDebug assembleDebug
 ```
 
 涉及真实设备时，请记录手机、Android版本、相机、固件、供电方式、测试时长和会话完整性

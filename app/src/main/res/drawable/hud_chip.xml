@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tech theme chip: chamfered, 1 px line. -->
+<com.example.handyevent.HudShapeDrawable xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:hudFillColor="@color/surface_2"
+    app:hudStrokeColor="@color/hud_line"
+    app:hudCut="5dp"
+    app:hudCutCorners="topLeft|bottomRight" />

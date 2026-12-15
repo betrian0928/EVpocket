@@ -24,6 +24,28 @@ class Evt3Decoder(private val initialTimestampUs: Long? = null) {
     private val currentTs: Int
         get() = (timeHighEpoch + ((timeHigh shl 12) or timeLow)).toInt()
 
+    /** Complete token state, so a seek index can resume decoding mid-file ([Evt3TimeIndex]). */
+    fun snapshotState() = Evt3DecoderState(
+        currentY = currentY,
+        baseX = baseX,
+        basePolarity = basePolarity,
+        timeHigh = timeHigh,
+        timeLow = timeLow,
+        timeHighEpoch = timeHighEpoch,
+        hasTimeBase = hasTimeBase
+    )
+
+    /** Inverse of [snapshotState]; the next [decode] call continues exactly as a sequential decode would. */
+    fun restoreState(state: Evt3DecoderState) {
+        currentY = state.currentY
+        baseX = state.baseX
+        basePolarity = state.basePolarity
+        timeHigh = state.timeHigh
+        timeLow = state.timeLow
+        timeHighEpoch = state.timeHighEpoch
+        hasTimeBase = state.hasTimeBase
+    }
+
     fun decode(buf: ByteArray, length: Int, xypBuf: IntArray, tsBuf: IntArray): Int =
         decode(buf, 0, length, xypBuf, tsBuf)
 
@@ -34,8 +56,21 @@ class Evt3Decoder(private val initialTimestampUs: Long? = null) {
         length: Int,
         xypBuf: IntArray,
         tsBuf: IntArray
+    ): Int = decode(buf, offset, length, xypBuf, tsBuf, 0)
+
+    /**
+     * Like [decode], writing the events from [outOffset] on (a caller appending to its own
+     * buffer, such as [Evt3ParallelDecoder], skips the copy); returns how many were written.
+     */
+    fun decode(
+        buf: ByteArray,
+        offset: Int,
+        length: Int,
+        xypBuf: IntArray,
+        tsBuf: IntArray,
+        outOffset: Int
     ): Int {
-        var count = 0
+        var count = outOffset
         val max = minOf(xypBuf.size, tsBuf.size)
         var i = offset.coerceIn(0, buf.size)
         val end = (i.toLong() + length.coerceAtLeast(0)).coerceAtMost(buf.size.toLong()).toInt()
@@ -109,6 +144,22 @@ class Evt3Decoder(private val initialTimestampUs: Long? = null) {
                 }
             }
         }
-        return count
+        return count - outOffset
+    }
+}
+
+/** Immutable copy of [Evt3Decoder]'s token state at one byte offset of a RAW file. */
+data class Evt3DecoderState(
+    val currentY: Int,
+    val baseX: Int,
+    val basePolarity: Int,
+    val timeHigh: Long,
+    val timeLow: Long,
+    val timeHighEpoch: Long,
+    val hasTimeBase: Boolean
+) {
+    companion object {
+        /** State of a freshly constructed decoder, i.e. the state at the first data byte. */
+        val INITIAL = Evt3DecoderState(0, 0, 0, 0L, 0L, 0L, false)
     }
 }

@@ -13,9 +13,23 @@ HandyEvent的根许可证仅适用于项目有权授权的原创代码。第三�
 | Microsoft ONNX Runtime | <https://github.com/microsoft/onnxruntime> | MIT及其第三方声明 |
 | JUnit 4 | <https://github.com/junit-team/junit4> | EPL-1.0 |
 | Gradle Wrapper | <https://github.com/gradle/gradle> | Apache-2.0 |
+| Kotlin 标准库 | <https://github.com/JetBrains/kotlin> | Apache-2.0 |
+| Compose Multiplatform（电脑端 `:desktop`） | <https://github.com/JetBrains/compose-multiplatform> | Apache-2.0 |
+| Skiko（Compose Desktop 的渲染库） | <https://github.com/JetBrains/skiko> | Apache-2.0 |
 
-实际版本以 `gradle/libs.versions.toml` 和 `app/build.gradle.kts` 为准。发布构建还应审查解析后
+实际版本以 `gradle/libs.versions.toml`、`app/build.gradle.kts`、`core/build.gradle.kts` 和 `desktop/build.gradle.kts` 为准。发布构建还应审查解析后
 的传递依赖许可证清单。
+
+## 字体
+
+`app/src/main/res/font/jetbrains_mono_regular.ttf` 和 `jetbrains_mono_bold.ttf` 是 JetBrains Mono
+（<https://github.com/JetBrains/JetBrainsMono>），按 SIL Open Font License 1.1 分发；许可证全文在
+`app/src/main/assets/licenses/JetBrainsMono-OFL.txt`。
+
+## 电脑端 Python 供应方的依赖
+
+`tools/motion_field_fit.py` 和 `tools/evt3_layers.py` 运行时需要 numpy（BSD-3-Clause）和 numba
+（BSD-2-Clause），`evt3_layers.py` 的 HDF5 导出另需 h5py（BSD-3-Clause）。这些包不随本仓库分发。
 
 ## Qualcomm QNN runtime（仅可选构建）
 

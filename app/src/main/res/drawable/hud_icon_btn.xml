@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icon button: octagon with a 1 px line, cyan top-left cut. -->
+<com.example.handyevent.HudShapeDrawable xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:hudFillColor="@color/surface_2"
+    app:hudFillEndColor="@color/surface_1"
+    app:hudStrokeColor="@color/hud_line"
+    app:hudCut="14dp"
+    app:hudCutCorners="all"
+    app:hudAccentColor="@color/hud_cyan_line"
+    app:hudAccentCutCorners="topLeft" />

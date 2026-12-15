@@ -68,9 +68,3 @@ data class AlgorithmMetrics(
     val truncatedBatches: Long = 0L,
     val copyNanos: Long = 0L
 )
-
-internal interface EventAlgorithmProcessor : AutoCloseable {
-    fun processEvents(xyp: IntArray, timestamps: IntArray, count: Int, streamGeneration: Long)
-    fun reset()
-    fun metricsSnapshot(): AlgorithmEngineMetrics
-}

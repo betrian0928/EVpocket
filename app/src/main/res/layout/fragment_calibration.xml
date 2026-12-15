@@ -162,7 +162,7 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnAutoCapture"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="0dp"
                 android:layout_height="48dp"
                 android:layout_weight="1"
@@ -171,7 +171,7 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnManualCapture"
-                style="@style/Widget.Material3.Button.TonalButton"
+                style="@style/Widget.HandyEvent.Button.Tonal"
                 android:layout_width="0dp"
                 android:layout_height="48dp"
                 android:layout_weight="1"

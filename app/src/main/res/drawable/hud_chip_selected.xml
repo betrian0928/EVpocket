@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Selected chip: cyan line with a soft glow. -->
+<com.example.handyevent.HudShapeDrawable xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:hudFillColor="@color/hud_cyan_faint"
+    app:hudStrokeColor="@color/brand_cyan"
+    app:hudGlowColor="@color/hud_cyan_glow"
+    app:hudGlowWidth="3dp"
+    app:hudCut="5dp"
+    app:hudCutCorners="topLeft|bottomRight" />

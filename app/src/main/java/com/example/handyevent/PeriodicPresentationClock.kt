@@ -27,8 +27,19 @@ internal class PeriodicPresentationClock {
         wallNs: Long,
         targetRefreshHz: Float,
         rate: Float,
-        latestFrameMaxExtrapolationUs: Int? = null
+        latestFrameMaxExtrapolationUs: Int? = null,
+        holdAtInput: Boolean = false
     ): Int {
+        if (holdAtInput) {
+            // Paused playback: freeze presentation at the newest input. Otherwise the clock
+            // keeps running two periods past it and the accumulation window ages the
+            // paused frame out to almost nothing within a few refreshes.
+            displayTimestampUs = latestInputTimestampUs
+            lastWallNs = wallNs
+            lastInputTimestampUs = latestInputTimestampUs
+            remainderUs = 0.0
+            return displayTimestampUs
+        }
         val periodUs = 1_000_000.0 / targetRefreshHz.coerceAtLeast(1f)
         val cadenceChanged = periodUs != lastTargetPeriodUs
         if (cadenceChanged) {

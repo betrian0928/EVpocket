@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- HudShapeDrawable: chamfered panel shape of the tech theme (inflated from drawable XML). -->
+    <declare-styleable name="HudShapeDrawable">
+        <attr name="hudFillColor" format="color" />
+        <!-- When set, the fill is a gradient from hudFillColor to this (top to bottom, or left to right). -->
+        <attr name="hudFillEndColor" format="color" />
+        <attr name="hudGradientHorizontal" format="boolean" />
+        <attr name="hudStrokeColor" format="color" />
+        <attr name="hudStrokeWidth" format="dimension" />
+        <attr name="hudCut" format="dimension" />
+        <attr name="hudCutCorners">
+            <flag name="topLeft" value="1" />
+            <flag name="topRight" value="2" />
+            <flag name="bottomRight" value="4" />
+            <flag name="bottomLeft" value="8" />
+            <flag name="all" value="15" />
+        </attr>
+        <attr name="hudAccentColor" format="color" />
+        <attr name="hudAccentWidth" format="dimension" />
+        <!-- Cut corners whose diagonal is drawn in the accent colour. -->
+        <attr name="hudAccentCutCorners">
+            <flag name="topLeft" value="1" />
+            <flag name="topRight" value="2" />
+            <flag name="bottomRight" value="4" />
+            <flag name="bottomLeft" value="8" />
+            <flag name="all" value="15" />
+        </attr>
+        <attr name="hudBracketLength" format="dimension" />
+        <!-- Corners that get an L-shaped accent bracket (following the cut where there is one). -->
+        <attr name="hudBracketCorners">
+            <flag name="topLeft" value="1" />
+            <flag name="topRight" value="2" />
+            <flag name="bottomRight" value="4" />
+            <flag name="bottomLeft" value="8" />
+            <flag name="all" value="15" />
+        </attr>
+        <attr name="hudGlowColor" format="color" />
+        <attr name="hudGlowWidth" format="dimension" />
+        <attr name="hudInset" format="dimension" />
+    </declare-styleable>
+
+    <!-- HudFrameView: viewfinder overlay (brackets, edge ticks, crosshair). -->
+    <declare-styleable name="HudFrameView">
+        <attr name="hudFrameColor" format="color" />
+        <attr name="hudFrameInset" format="dimension" />
+        <attr name="hudFrameBracket" format="dimension" />
+        <attr name="hudFrameCrosshair" format="boolean" />
+        <attr name="hudFrameTicks" format="boolean" />
+    </declare-styleable>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- bg_speed_chip drawn 40 dp tall and 4 dp narrower inside a 48 dp touch area (@dimen/chip_touch_height):
+     the side insets are the visible gap between adjacent chips, which then need no margins. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/bg_speed_chip"
+    android:insetLeft="2dp"
+    android:insetRight="2dp"
+    android:insetTop="4dp"
+    android:insetBottom="4dp" />

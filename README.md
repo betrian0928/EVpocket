@@ -16,7 +16,8 @@ EVpocket 把一部 Android 手机变成事件相机的完整主机，不需要�
 
 ## 新闻
 
-- **2026 年 12 月：** EVpocket 在大阪的 AECV 2026 上做了口头报告和海报展示。报告介绍了**可编辑的事件流**：事件图层、手机上的编辑模式和电脑端软件。这部分代码还不在 `v1.0.0` 中，之后会在本仓库公开。欢迎 Watch 或 Star 本仓库，公开时第一时间收到通知。
+- **2026 年 12 月：** 事件图层编辑器已进入本仓库的 `main`（在 `v1.0.0` 之后）：事件图层、手机编辑模式、电脑端软件和供应方。见 [编辑器说明](docs/EVENT_LAYER_EDITOR.md)。
+- **2026 年 12 月：** EVpocket 在大阪的 AECV 2026 上做了口头报告和海报展示。报告介绍了**可编辑的事件流**：事件图层、手机上的编辑模式和电脑端软件。
 - **2026 年 10 月：** 论文已被 [AECV 2026](https://keio-univ.notion.site/Call-for-Papers-AECV-2026-0d7ccea98d4d4b18947048d81ba46937)（ACCV 2026 Workshop on Advances in Event-based Computer Vision，2026 年 12 月 15 日，日本大阪）接收，将收录于 ACCV 2026 Workshop 论文集。
 
 ## 采集 · 计算 · 编辑
@@ -25,7 +26,7 @@ EVpocket 把一部 Android 手机变成事件相机的完整主机，不需要�
 
 - **采集**：通过 USB 连接 1280×720 的 IMX636 事件相机；把事件和手机视频、IMU 一起录制；在手机上标定；每段录像都按传感器自己的时间轴检查。
 - **计算**：在手机上运行稠密和稀疏的事件模型，并测量时间究竟花在了哪里。
-- **编辑**：每个事件都属于一个图层；每次编辑都是一条规则；RAW 永远不变（代码之后在本仓库公开）。
+- **编辑**：每个事件都属于一个图层；每次编辑都是一条规则；RAW 永远不变（见 [编辑器说明](docs/EVENT_LAYER_EDITOR.md)）。
 
 据我们所知，EVpocket 是第一个在一部手机上同时完成采集、计算和编辑的系统，也是第一个面向原始事件流、基于图层的非破坏式编辑器。
 
@@ -65,7 +66,7 @@ EVpocket 把一部 Android 手机变成事件相机的完整主机，不需要�
   <sub>点选、剪切、跟随、播放：剪切一直跟在运动的手上。数据：我们自己用手机录的事件流。</sub>
 </p>
 
-**状态。** 编辑器（图层、供应方、手机编辑模式和电脑端软件）不在 `v1.0.0` 中，之后会在本仓库公开。
+**状态。** 编辑器（图层、供应方、手机编辑模式和电脑端软件）已在本仓库的 `main` 中，在 `v1.0.0` 之后加入。[编辑器说明](docs/EVENT_LAYER_EDITOR.md) 介绍两端的用法、`layers.json` 文件和供应方约定。手机上的关键帧与跟踪还没有在真机上验证。
 
 ## v1.0.0 的功能
 
@@ -126,6 +127,9 @@ cd EVpocket
 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。需要 NDK 28.2.13676358，以及 NDK 自带的
 `glslc`（在 `local.properties` 中设置 `glslc.dir`）。只构建 `arm64-v8a`。
 
+**电脑端。** `./gradlew :desktop:run` 启动电脑端编辑器（Compose Multiplatform Desktop，JDK 17 或更新）；
+`./gradlew :core:test :desktop:test` 运行它的测试。
+
 **Release 与签名。** `./gradlew assembleRelease` 会启用 R8。如果仓库根目录有 `keystore.properties`
 （已被 git 忽略，包含 `storeFile`、`storePassword`、`keyAlias`、`keyPassword` 四项），或者设置了
 `EVPOCKET_KEYSTORE`、`EVPOCKET_KEYSTORE_PASSWORD`、`EVPOCKET_KEY_ALIAS`、`EVPOCKET_KEY_PASSWORD`
@@ -162,7 +166,7 @@ NPU 时间来自 `-Pevpocket.qnn=true` 构建，该构建会引入 Qualcomm 按�
 
 - **稳定边界**：USB连接、EVT3预览、RAW录制、回放、导出、完整性元数据；
 - **实验边界**：频率估计、相机标定、事件–RGB融合与插帧；
-- **开发中**：上文介绍的事件图层编辑器（不在 `v1.0.0` 中）；
+- **开发中**：上文介绍的事件图层编辑器（`v1.0.0` 之后进入 `main`；手机上的关键帧与跟踪还没有在真机上验证）；
 - **设备边界**：目前只承诺文档列出的已验证硬件。
 
 HandyEvent 是研究与现场验证工具，不是校准计量或安全关键设备。
@@ -177,6 +181,7 @@ HandyEvent 是研究与现场验证工具，不是校准计量或安全关键设
 
 - [快速开始](docs/GETTING_STARTED.md)
 - [架构说明](docs/ARCHITECTURE.md)
+- [事件图层编辑器](docs/EVENT_LAYER_EDITOR.md)
 - [设备兼容性](docs/DEVICE_COMPATIBILITY.md)
 - [性能说明](docs/PERFORMANCE.md)
 - [贡献指南](CONTRIBUTING.md)

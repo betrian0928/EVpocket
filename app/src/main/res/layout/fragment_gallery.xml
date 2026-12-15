@@ -99,7 +99,6 @@
         android:layout_marginTop="12dp"
         android:layout_marginBottom="8dp"
         app:cardBackgroundColor="@android:color/transparent"
-        app:cardCornerRadius="14dp"
         app:cardElevation="0dp"
         app:strokeWidth="0dp">
 
@@ -127,7 +126,7 @@
                 android:text="0 组采集 · 0 MB"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:accessibilityLiveRegion="polite" />
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -169,7 +168,7 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnEmptyBackToPreview"
-            style="@style/Widget.Material3.Button.TonalButton"
+            style="@style/Widget.HandyEvent.Button.Tonal"
             android:layout_width="wrap_content"
             android:layout_height="48dp"
             android:layout_marginTop="20dp"

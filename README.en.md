@@ -16,7 +16,8 @@ EVpocket turns an Android phone into a complete host for an event camera, with n
 
 ## News
 
-- **December 2026:** EVpocket was presented at AECV 2026 in Osaka (talk and poster). The talk introduced **editable event streams**: event layers, an edit mode on the phone and a PC app. This code is not part of `v1.0.0` yet; we will release it in this repository. Watch or star the repository to hear when it lands.
+- **December 2026:** the event-layer editor is now in this repository's `main` (after `v1.0.0`): event layers, the phone's edit mode, the PC app and suppliers. See the [editor guide](docs/EVENT_LAYER_EDITOR.md) (in Chinese).
+- **December 2026:** EVpocket was presented at AECV 2026 in Osaka (talk and poster). The talk introduced **editable event streams**: event layers, an edit mode on the phone and a PC app.
 - **October 2026:** the paper was accepted at [AECV 2026](https://keio-univ.notion.site/Call-for-Papers-AECV-2026-0d7ccea98d4d4b18947048d81ba46937), the ACCV 2026 Workshop on Advances in Event-based Computer Vision (15 December 2026, Osaka, Japan), and will appear in the ACCV 2026 workshop proceedings.
 
 ## Capture · Compute · Edit
@@ -27,7 +28,7 @@ Phones have run event cameras before. [FROG](https://arxiv.org/abs/2205.06836) (
 |---|---|
 | **Capture** | Hosts a 1280×720 IMX636 event camera over USB; records events with the phone's video and IMU; calibrates on the phone; checks every recording on the sensor's own timeline |
 | **Compute** | Runs dense and sparse event models on the phone, and measures where their time really goes |
-| **Edit** | Gives every event a layer; every edit is a rule; the RAW never changes (code coming to this repository) |
+| **Edit** | Gives every event a layer; every edit is a rule; the RAW never changes ([editor guide](docs/EVENT_LAYER_EDITOR.md)) |
 
 As far as we know, EVpocket is the first system that does capture, compute and editing together on one phone, and the first non-destructive, layer-based editor for raw event streams.
 
@@ -67,7 +68,7 @@ Photos and video have had editors for decades; raw event streams have not. EVpoc
   <sub>Tap, cut, follow, play: the cut stays on a moving hand. Stream: our own phone recording.</sub>
 </p>
 
-**Status.** The editor (layers, suppliers, the phone's edit mode and the PC app) is not part of `v1.0.0`. We will release it in this repository.
+**Status.** The editor (layers, suppliers, the phone's edit mode and the PC app) is in this repository's `main`, after `v1.0.0`. The [editor guide](docs/EVENT_LAYER_EDITOR.md) (in Chinese) covers both apps, the `layers.json` file and the supplier protocol. The phone's keyframe and Follow controls have not yet been verified on a device.
 
 ## Capabilities in v1.0.0
 
@@ -128,6 +129,9 @@ cd EVpocket
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The build needs NDK
 28.2.13676358 and its bundled `glslc` (set `glslc.dir` in `local.properties`), and targets `arm64-v8a` only.
 
+**PC app.** `./gradlew :desktop:run` starts the editor on the PC (Compose Multiplatform Desktop, JDK 17 or newer);
+`./gradlew :core:test :desktop:test` runs its tests.
+
 **Release and signing.** `./gradlew assembleRelease` enables R8. It signs the APK when the repository
 root has a git-ignored `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`)
 or when `EVPOCKET_KEYSTORE`, `EVPOCKET_KEYSTORE_PASSWORD`, `EVPOCKET_KEY_ALIAS` and
@@ -168,7 +172,7 @@ documented in [Performance](docs/PERFORMANCE.md).
 
 - **Stable boundary:** USB connection, EVT3 preview, RAW recording, playback, export, integrity metadata.
 - **Experimental boundary:** frequency estimation, calibration, event/RGB fusion, and interpolation.
-- **In development:** the event-layer editor described above (not in `v1.0.0`).
+- **In development:** the event-layer editor described above (in `main` since `v1.0.0`; the phone's keyframe and Follow controls are not yet verified on a device).
 - **Device boundary:** only the documented hardware profile is currently supported.
 
 HandyEvent is a research and field-validation tool, not a calibrated measurement or safety-critical
@@ -180,6 +184,7 @@ The documents below are in Chinese.
 
 - [Getting started](docs/GETTING_STARTED.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Event-layer editor](docs/EVENT_LAYER_EDITOR.md)
 - [Device compatibility](docs/DEVICE_COMPATIBILITY.md)
 - [Performance](docs/PERFORMANCE.md)
 - [Contributing](CONTRIBUTING.md)

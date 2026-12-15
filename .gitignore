@@ -75,3 +75,7 @@ tools/dagr_image_sampling/*.so
 
 # Release signing (see README: keystore.properties holds storeFile/storePassword/keyAlias/keyPassword)
 keystore.properties
+
+# Local Gradle user home and Python bytecode caches
+/.gradle-user/
+__pycache__/

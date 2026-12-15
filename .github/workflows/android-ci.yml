@@ -47,7 +47,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Test, lint, and assemble debug APK
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+        # :core:test runs the shared core's tests (event layers, EVT3, probes); testDebugUnitTest the app's;
+        # :desktop:test the PC app's (renderer, sidecars, still frames, an off-screen window render).
+        run: ./gradlew --no-daemon :core:test :desktop:test testDebugUnitTest lintDebug assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7

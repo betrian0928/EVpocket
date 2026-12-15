@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#CC000000"/>
-    <corners android:radius="20dp"/>
-</shape>
+<!-- Status tag over a camera canvas (REC, IMU, vibration). -->
+<com.example.handyevent.HudShapeDrawable xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:hudFillColor="#D9050910"
+    app:hudStrokeColor="#4D2ADDF5"
+    app:hudCut="5dp"
+    app:hudCutCorners="topLeft|bottomRight" />

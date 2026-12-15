@@ -16,22 +16,31 @@
     <color name="status_offline">#8A96AA</color>
     <color name="status_error">#FF6B6B</color>
 
-    <!-- Dark surfaces -->
-    <color name="surface_0">#060914</color>   <!-- root background -->
-    <color name="surface_1">#0C1322</color>   <!-- cards -->
-    <color name="surface_2">#141E31</color>   <!-- elevated cards / chips -->
-    <color name="surface_3">#1C2941</color>   <!-- selected chips / pressed -->
-    <color name="surface_4">#263652</color>   <!-- strongest non-modal elevation -->
-    <color name="outline_subtle">#253550</color>
-    <color name="outline_strong">#425978</color>
+    <!-- Dark surfaces (instrument HUD: near-black navy, 1 px lines) -->
+    <color name="surface_0">#04070D</color>   <!-- root background -->
+    <color name="surface_1">#0A111D</color>   <!-- cards -->
+    <color name="surface_2">#0F1828</color>   <!-- elevated cards / chips -->
+    <color name="surface_3">#162338</color>   <!-- selected chips / pressed -->
+    <color name="surface_4">#1F3049</color>   <!-- strongest non-modal elevation -->
+    <color name="outline_subtle">#1A2A40</color>
+    <color name="outline_strong">#2E4766</color>
     <color name="hud_surface">#F20A1120</color>
-    <color name="control_surface">#FA080D18</color>
+    <color name="control_surface">#FA060B14</color>
+
+    <!-- HUD accents -->
+    <color name="hud_line">#22344D</color>          <!-- chip and button lines -->
+    <color name="hud_cyan_line">#992ADDF5</color>   <!-- accent cut edges and brackets -->
+    <color name="hud_cyan_faint">#1F2ADDF5</color>  <!-- selected fill -->
+    <color name="hud_cyan_glow">#402ADDF5</color>   <!-- glow under a selected line -->
+    <color name="hud_panel_top">#0C1524</color>
+    <color name="hud_panel_bottom">#070C16</color>
+    <color name="hud_record">#FF3355</color>
 
     <!-- Text -->
     <color name="text_primary">#FFFFFFFF</color>
     <color name="text_secondary">#C2CDE0</color>
-    <color name="text_tertiary">#99A8BF</color>
-    <color name="text_disabled">#5D6B80</color>
+    <color name="text_tertiary">#8FA3BD</color>
+    <color name="text_disabled">#56657A</color>
 
     <!-- Legacy -->
     <color name="black">#FF000000</color>

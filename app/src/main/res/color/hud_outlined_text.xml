@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Outlined / segmented buttons of the tech theme: checked segments light up cyan. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@color/text_disabled" />
+    <item android:state_checked="true" android:color="@color/brand_cyan" />
+    <item android:color="@color/text_primary" />
+</selector>

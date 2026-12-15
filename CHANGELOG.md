@@ -2,6 +2,34 @@
 
 All notable changes will be documented here.
 
+## [Unreleased] - event-layer editor
+
+### Added
+
+- Event-layer editor: rules assign every event to a layer, and layers can be shown or hidden. Edits
+  are rules stored in `layers.json` next to the RAW, which is never rewritten. See
+  `docs/EVENT_LAYER_EDITOR.md`.
+- `:core`, a pure-JVM module shared by the phone and the PC: layers, rules, edit commands, tap
+  selection, keyframes and Follow, seekable playback, EVT3 decoding (also span-parallel), MLPF
+  denoising with a per-recording verdict cache, automatic layering, the IMU motion field, and the
+  `evlayers` command line.
+- `:desktop`, a PC app (Compose Multiplatform Desktop) on the same core: open a RAW, play it,
+  colour it by layer, edit it (tap, box, cut, isolate, label), add keyframes and Follow an object,
+  edit rule spans on a lane timeline, and run suppliers.
+- Phone playback edit mode: tap and box selection, time windows, cut / isolate / label, the A/B
+  view, colour by layer, undo / redo, automatic layering and the IMU motion field. Its keyframe and
+  Follow controls have not yet been verified on a device.
+- Python suppliers listed in `tools/suppliers.json`: the contrast-maximisation motion field
+  (`tools/motion_field_fit.py`), with `tools/evt3_layers.py`.
+- JetBrains Mono (OFL-1.1) for the updated phone UI.
+
+### Changed
+
+- The phone UI uses a new HUD-style theme.
+- `PlaybackEngine`, `Evt3Decoder`, `MlpfEventDenoiser` and the algorithm contracts moved from `app`
+  to `core`.
+- CI also runs `:core:test` and `:desktop:test`.
+
 ## [1.0.0] - accompanying the AECV 2026 paper
 
 ### Changed

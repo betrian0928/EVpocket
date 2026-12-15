@@ -115,7 +115,7 @@
                 android:text="等待中"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
-                android:fontFamily="monospace" />
+                android:fontFamily="@font/hud_mono" />
 
             <TextView
                 android:id="@+id/tvResult"
@@ -145,7 +145,7 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnAgain"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+            style="?attr/materialButtonOutlinedStyle"
             android:layout_width="match_parent"
             android:layout_height="48dp"
             android:layout_marginTop="8dp"

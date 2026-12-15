@@ -34,7 +34,7 @@ internal fun assessPreviewCadence(
     )
 }
 
-class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
+class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback, EventPresenter {
 
     enum class DisplayMode { ACCUMULATION, TIME_SURFACE }
 
@@ -54,8 +54,9 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
     )
 
     companion object {
-        const val CAM_W      = 1280
-        const val CAM_H      = 720
+        // Aliases of the core's defaults (SensorDefaults, :core), so app code keeps reading them here.
+        const val CAM_W      = SensorDefaults.CAM_W
+        const val CAM_H      = SensorDefaults.CAM_H
         private const val TARGET_REFRESH_HZ = 60f
         private const val TAU_MS_DEF = 30f
         private const val MAX_AGE_MS = 300
@@ -80,14 +81,35 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
     @Volatile var accumulationMs: Int = 10
 
     /** Sensor-time advance per wall-clock period; playback changes this for 0.5–4×. */
-    @Volatile var timelineRate: Float = 1f
+    @Volatile override var timelineRate: Float = 1f
+
+    /** Playback sets this while paused so the presented frame stops ageing at the newest event. */
+    @Volatile override var presentationHold: Boolean = false
 
     private val holder = surface.holder
 
     private val lastTs  = IntArray(CAM_W * CAM_H) { -1 }
     private val lastPol = ByteArray(CAM_W * CAM_H)
+    /** Colour slot of the last event per pixel (Canvas path); 0 = polarity colours. */
+    private val lastSlot = ByteArray(CAM_W * CAM_H)
     @Volatile var nowTs = 0
         private set
+
+    // ── Colour by layer ───────────────────────────────────────────────────
+    /** When true, events whose layer has a colour slot are drawn in that colour instead of by polarity. */
+    @Volatile override var colorByLayer: Boolean = false
+    @Volatile private var layerPalette: LayerPalette = LayerPalette.EMPTY
+    @Volatile private var paletteRgba: FloatArray = LayerPalette.EMPTY.rgba()
+    @Volatile private var paletteOff: IntArray = IntArray(1)
+    /** Producer-thread scratch: the slice with colour slots packed into the spare bits. */
+    private var packScratch = IntArray(0)
+
+    /** Layer id → colour slot for [pushEventsBatch]'s layerIds; the editor replaces it with every layer set. */
+    fun setLayerPalette(palette: LayerPalette) {
+        paletteOff = IntArray(palette.slotCount) { if (it == 0) 0 else palette.offColor(it, ACCUM_BG) }
+        paletteRgba = palette.rgba()
+        layerPalette = palette
+    }
 
     @Volatile var performanceSnapshot = PerformanceSnapshot()
         private set
@@ -125,6 +147,22 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
     // 复用 RectF 避免每帧分配（hot draw path）
     private val tmpFitRect = RectF()
     private val tmpDrawRect = RectF()
+    private val tmpSrcRect = android.graphics.Rect()
+
+    /**
+     * The part of the sensor frame that is shown, from its top-left corner. A recording smaller than
+     * the camera (a 346×260 dataset replayed on the phone) then fills the view instead of sitting in
+     * a corner of the 1280×720 frame. The pixel arrays stay CAM_W×CAM_H; only the draw step reads this.
+     */
+    @Volatile var sourceWidth: Int = CAM_W
+        private set
+    @Volatile var sourceHeight: Int = CAM_H
+        private set
+
+    fun setSourceSize(width: Int, height: Int) {
+        sourceWidth = width.coerceIn(1, CAM_W)
+        sourceHeight = height.coerceIn(1, CAM_H)
+    }
     private val roiPaint    = Paint().apply {
         color = Color.YELLOW; style = Paint.Style.STROKE; strokeWidth = 2f
     }
@@ -166,7 +204,7 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
     @Volatile private var lastBatchWallNs = 0L
     private val maxBatchGapNs = AtomicLong(0L)
 
-    fun start() {
+    override fun start() {
         // Swapping the queue avoids resetting sequence counters underneath a
         // USB batch that may already be finishing during reconnect.
         dirtyQueue = DirtyPixelQueue(CAM_W * CAM_H)
@@ -176,8 +214,9 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
         adaptivePreviewRate = PREVIEW_RATE_INITIAL
         previewDivisorPeak.set(1)
         stablePreviewSeconds = 0
-        lastTs.fill(-1); lastPol.fill(0); nowTs = 0
+        lastTs.fill(-1); lastPol.fill(0); lastSlot.fill(0); nowTs = 0
         presentationClock.reset()
+        presentationHold = false
         lastBatchWallNs = 0L; maxBatchGapNs.set(0L)
         resetRequested = true
         shouldRender = true
@@ -185,7 +224,7 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
 
     private fun bgColor() = if (displayMode == DisplayMode.ACCUMULATION) ACCUM_BG else WHITE
 
-    fun stop() {
+    override fun stop() {
         shouldRender = false; nowTs = 0; presentationClock.reset()
     }
 
@@ -266,7 +305,9 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
                         rotation = manualRotation,
                         roi = roiRect,
                         surfaceWidth = frame.width(),
-                        surfaceHeight = frame.height()
+                        surfaceHeight = frame.height(),
+                        layerColors = paletteRgba,
+                        colorByLayer = colorByLayer
                     )
                     // eglSwapBuffers may wait for VSYNC. That wait means pacing
                     // is healthy, not that event processing exceeded its budget.
@@ -359,12 +400,18 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
     }
 
     // ── Event ingestion — USB thread, NO lock ─────────────────────────────
-    fun pushEventsBatch(
+    /**
+     * [layerIds], when given, holds the layer id of each event at the same indices; the id's
+     * colour slot (see [setLayerPalette]) is packed into the event's spare bits so the pixel it
+     * lands on remembers which layer last touched it. Without ids every event is slot 0.
+     */
+    override fun pushEventsBatch(
         xypBuf: IntArray,
         tsBuf: IntArray,
         count: Int,
-        offset: Int = 0,
-        publishClock: Boolean = true
+        offset: Int,
+        publishClock: Boolean,
+        layerIds: IntArray?
     ) {
         val start = offset.coerceAtLeast(0)
         val end = minOf(start + count.coerceAtLeast(0), xypBuf.size, tsBuf.size)
@@ -393,8 +440,17 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
         val divisor = if (sampleLimit > 0)
             ((processedCount + sampleLimit - 1) / sampleLimit).coerceAtLeast(1) else 1
         previewDivisorPeak.getAndUpdate { old -> maxOf(old, divisor) }
+        val source = if (layerIds != null && processedCount > 0) {
+            val palette = layerPalette
+            if (packScratch.size < end) packScratch = IntArray(maxOf(end, packScratch.size * 2))
+            val scratch = packScratch
+            for (i in start until end) scratch[i] = LayerPalette.pack(xypBuf[i], palette.slotOf(layerIds[i]))
+            scratch
+        } else {
+            xypBuf
+        }
         val accepted = timelineQueue.offerSampledBatch(
-            xypBuf, tsBuf, start, processedCount, sampleLimit
+            source, tsBuf, start, processedCount, sampleLimit
         )
         // Never advance presentation beyond events that actually entered the preview queue.
         // RAW recording is independent and remains lossless even when this preview queue is full.
@@ -424,7 +480,7 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
      * Live ingestion never calls this; it exists so a quiet interval fades
      * smoothly instead of freezing at its last event and jumping at the next one.
      */
-    fun advanceEventClock(timestampUs: Int) {
+    override fun advanceEventClock(timestampUs: Int) {
         if (timestampUs > nowTs) nowTs = timestampUs
     }
 
@@ -471,6 +527,10 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
         val winUs   = effectiveAccumulationMs() * 1000L
         val fadeUs  = effectiveFadeTailMs() * 1000L
         val bg      = bgColor()
+        val byLayer = colorByLayer
+        val palette = layerPalette
+        val offColors = paletteOff
+        val slotLimit = minOf(palette.slotCount, offColors.size)
 
         for (i in 0 until activeSize) {
             val idx = activeList[i]
@@ -479,17 +539,24 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
             if (t < 0) { pixels[idx] = bg; dirtySet[idx] = false; continue }
 
             val ageMs = ((now - t) / 1000).coerceIn(0, MAX_AGE_MS)
+            val on = lastPol[idx] == 1.toByte()
+            val slot = if (byLayer) lastSlot[idx].toInt() else 0
+            val layered = slot in 1 until slotLimit
 
             val color = if (isAccum) {
                 val ageUs = (now - t).toLong().coerceAtLeast(0L)
-                val eventColor = if (lastPol[idx] == 1.toByte()) ACCUM_ON else ACCUM_OFF
+                val eventColor = when {
+                    layered -> if (on) palette.colors[slot] else offColors[slot]
+                    on -> ACCUM_ON
+                    else -> ACCUM_OFF
+                }
                 when {
                     ageUs <= winUs -> eventColor
                     ageUs >= winUs + fadeUs -> bg
                     else -> {
                         val alpha = (((winUs + fadeUs - ageUs) * 255L) / fadeUs)
                             .toInt().coerceIn(0, 255)
-                        blendArgb(bg, eventColor, alpha)
+                        LayerPalette.blend(bg, eventColor, alpha)
                     }
                 }
             } else {
@@ -497,9 +564,11 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
                 val intens = expLut[ageMs]
                 if (intens == 0) {
                     WHITE
+                } else if (layered) {
+                    LayerPalette.towardsWhite(palette.colors[slot], intens)
                 } else {
                     val fade = 255 - intens
-                    if (lastPol[idx] == 1.toByte())
+                    if (on)
                         0xFF000000.toInt() or (255 shl 16) or (fade shl 8) or fade
                     else
                         0xFF000000.toInt() or (fade shl 16) or (fade shl 8) or 255
@@ -547,7 +616,8 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
             targetRefreshHz = targetRefreshHz,
             rate = timelineRate,
             latestFrameMaxExtrapolationUs = if (thermalTargetFps < 60)
-                (thermalRetainedWindowMs() + 1) * 1_000 else null
+                (thermalRetainedWindowMs() + 1) * 1_000 else null,
+            holdAtInput = presentationHold
         )
     }
 
@@ -568,16 +638,6 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
         kotlin.math.ceil(presentationClock.observedFramePeriodUs / 1_000.0)
             .toInt().coerceIn(8, 20)
 
-    private fun blendArgb(background: Int, foreground: Int, alpha: Int): Int {
-        val inverse = 255 - alpha
-        val r = (((foreground ushr 16) and 0xFF) * alpha +
-            ((background ushr 16) and 0xFF) * inverse) / 255
-        val g = (((foreground ushr 8) and 0xFF) * alpha +
-            ((background ushr 8) and 0xFF) * inverse) / 255
-        val b = ((foreground and 0xFF) * alpha + (background and 0xFF) * inverse) / 255
-        return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or b
-    }
-
     /** Apply only events due for this periodic frame; future events stay queued. */
     private fun applyDueEventsToCpu(presentationTimestampUs: Int) {
         val mask = hotPixelMask
@@ -585,13 +645,14 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
         timelineQueue.drainUntil(
             presentationTimestampUs, MAX_PREVIEW_EVENTS_PER_FRAME
         ) { packed, timestamp ->
-            val x = packed ushr 11
-            val y = (packed ushr 1) and 0x3FF
+            val x = LayerPalette.xOf(packed)
+            val y = LayerPalette.yOf(packed)
             if (x !in 0 until CAM_W || y !in 0 until CAM_H) return@drainUntil
             val idx = y * CAM_W + x
             if (mask != null && mask[idx]) return@drainUntil
             lastTs[idx] = timestamp
             lastPol[idx] = (packed and 1).toByte()
+            lastSlot[idx] = LayerPalette.slotOf(packed).toByte()
             if (shouldQueueDirty) dirtyQueue.offer(idx)
         }
     }
@@ -609,8 +670,8 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
     ): Int {
         val mask = hotPixelMask
         return timelineQueue.drainUntil(presentationTimestampUs, maxItems) { packed, timestamp ->
-            val x = packed ushr 11
-            val y = (packed ushr 1) and 0x3FF
+            val x = LayerPalette.xOf(packed)
+            val y = LayerPalette.yOf(packed)
             if (x !in 0 until CAM_W || y !in 0 until CAM_H) return@drainUntil
             val idx = y * CAM_W + x
             if (mask != null && mask[idx]) return@drainUntil
@@ -696,12 +757,19 @@ class EventRenderer(private val surface: SurfaceView) : SurfaceHolder.Callback {
         val effH = if (rotated) cw else ch
 
         // centerCrop：取较大缩放系数，铺满区域（会裁剪长边）
-        val scale = maxOf(effW / bmp.width, effH / bmp.height)
-        val w = bmp.width * scale
-        val h = bmp.height * scale
+        val sw = minOf(sourceWidth, bmp.width)
+        val sh = minOf(sourceHeight, bmp.height)
+        val scale = maxOf(effW / sw, effH / sh)
+        val w = sw * scale
+        val h = sh * scale
 
         tmpDrawRect.set(-w / 2f, -h / 2f, w / 2f, h / 2f)
-        canvas.drawBitmap(bmp, null, tmpDrawRect, paint)
+        if (sw == bmp.width && sh == bmp.height) {
+            canvas.drawBitmap(bmp, null, tmpDrawRect, paint)
+        } else {
+            tmpSrcRect.set(0, 0, sw, sh)
+            canvas.drawBitmap(bmp, tmpSrcRect, tmpDrawRect, paint)
+        }
         canvas.restore()
     }
 

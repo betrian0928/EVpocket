@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Selected speed chip: solid cyan (its label is dark). -->
+<com.example.handyevent.HudShapeDrawable xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    app:hudFillColor="@color/brand_cyan_soft"
+    app:hudFillEndColor="@color/brand_cyan"
+    app:hudGradientHorizontal="true"
+    app:hudCut="5dp"
+    app:hudCutCorners="topLeft|bottomRight" />

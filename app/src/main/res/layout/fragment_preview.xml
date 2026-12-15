@@ -171,6 +171,12 @@
                 android:background="@android:color/transparent"
                 android:visibility="gone" />
 
+            <!-- Tech theme viewfinder: brackets, edge ticks, crosshair; takes no touches. -->
+            <com.example.handyevent.HudFrameView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:layout_marginBottom="90dp" />
+
             <TextView
                 android:id="@+id/tvRecordingOverlay"
                 android:layout_width="wrap_content"
@@ -182,7 +188,7 @@
                 android:background="@drawable/bg_pill"
                 android:textColor="@color/status_error"
                 android:textAppearance="?attr/textAppearanceLabelMedium"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:textStyle="bold"
                 android:accessibilityLiveRegion="polite"
                 android:visibility="gone" />
@@ -198,7 +204,7 @@
                 android:paddingVertical="6dp"
                 android:background="@drawable/bg_pill"
                 android:textColor="@color/text_secondary"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:textSize="11sp"
                 android:visibility="gone" />
 
@@ -215,7 +221,7 @@
                 android:gravity="end"
                 android:text="VIBRATION\n分析中…"
                 android:textColor="@color/status_live"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:textSize="12sp"
                 android:textStyle="bold"
                 android:accessibilityLiveRegion="polite"
@@ -315,7 +321,7 @@
                     android:gravity="end"
                     android:text="EVENT READY"
                     android:textColor="@color/text_secondary"
-                    android:fontFamily="monospace"
+                    android:fontFamily="@font/hud_mono"
                     android:textSize="11sp"
                     android:maxLines="2"
                     android:ellipsize="end" />
@@ -550,6 +556,7 @@
                 android:text=""
                 android:padding="0dp"
                 android:background="@drawable/bg_record_idle"
+                app:backgroundTint="@null"
                 android:contentDescription="开始录制；长按选择录制时长" />
 
             <TextView
@@ -579,7 +586,7 @@
                 android:layout_width="64dp"
                 android:layout_height="48dp"
                 android:textColor="@color/text_primary"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:textAppearance="?attr/textAppearanceLabelMedium"
                 android:textStyle="bold"
                 android:gravity="center"

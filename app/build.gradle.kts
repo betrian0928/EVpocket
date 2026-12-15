@@ -114,6 +114,9 @@ android {
                     "dumpSslaFeatures",
                     System.getProperty("dumpSslaFeatures") ?: ""
                 )
+                // The real-recording harness and its handyevent.* flags moved to :core with the layer
+                // code (core/build.gradle.kts). The heap stays as it was for the remaining tests.
+                it.maxHeapSize = "3g"
             }
         }
     }
@@ -124,7 +127,12 @@ android {
     }
 }
 
+// The PC command line (EvLayersCli, `./gradlew.bat evlayersJar`) is built by :core now:
+// core/build/libs/evlayers.jar (core/build.gradle.kts).
+
 dependencies {
+    // Event layers, rules, EVT3 decoding, probes: the pure-JVM core shared with the PC tools.
+    implementation(project(":core"))
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)

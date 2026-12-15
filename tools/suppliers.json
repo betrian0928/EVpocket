@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "suppliers": [
+    {
+      "id": "motion_field_fit",
+      "name": "运动场（对比度最大化 · v8 纯度优先）",
+      "description": "每 40 ms 一窗，用对比度最大化拟合相机和对象的平移，写出背景和对象两条 motion_field 规则（tools/motion_field_fit.py）。v8 给背景再加一道对比度检验，不夹带手的拖尾，所以背景层偏小。适合手机拿稳、手在镜头前动的录像。",
+      "command": ["{python}", "-I", "-X", "utf8", "-u", "{tools}/motion_field_fit.py", "{in}", "--raw", "{raw}", "--out", "{out}"],
+      "input": "segment",
+      "output": "full",
+      "replaces": ["motion_field"],
+      "window_us": 40000,
+      "params": [
+        {"name": "polarity-aware", "label": "按极性分开", "type": "flag", "default": true},
+        {"name": "tau-mode", "label": "阈值", "type": "choice", "choices": ["fixed", "density"], "default": "density", "help": "density：背景阈值按每窗事件密度定"},
+        {"name": "tau-density-on", "label": "密度阈值用于", "type": "choice", "choices": ["bg", "both"], "default": "bg"},
+        {"name": "bg-test", "label": "背景检验", "type": "choice", "choices": ["support", "contrast", "gain"], "default": "contrast"},
+        {"name": "models", "label": "运动个数", "type": "choice", "choices": ["1", "2"], "default": "2"},
+        {"name": "ego-prior", "label": "相机先验", "type": "choice", "choices": ["slow", "first"], "default": "slow", "help": "slow：不快于下面速度的那个运动是相机（手机拿稳、手在前面晃）"},
+        {"name": "ego-max-speed", "label": "相机最大速度 px/s", "type": "number", "default": 600},
+        {"name": "tau", "label": "固定阈值", "type": "int", "default": 3},
+        {"name": "gain", "label": "对象增益", "type": "number", "default": 1.5}
+      ]
+    },
+    {
+      "id": "motion_field_fit_v7",
+      "name": "运动场（对比度最大化 · v7 覆盖优先）",
+      "description": "同一个脚本，背景不加对比度检验：对象层与 v8 相同，背景层更大（在 s4 录像上约为 v8 的三倍），能把更多桌面纹理认领为背景，代价是夹带一部分手的拖尾。",
+      "command": ["{python}", "-I", "-X", "utf8", "-u", "{tools}/motion_field_fit.py", "{in}", "--raw", "{raw}", "--out", "{out}"],
+      "input": "segment",
+      "output": "full",
+      "replaces": ["motion_field"],
+      "window_us": 40000,
+      "params": [
+        {"name": "polarity-aware", "label": "按极性分开", "type": "flag", "default": true},
+        {"name": "tau-mode", "label": "阈值", "type": "choice", "choices": ["fixed", "density"], "default": "density", "help": "density：背景阈值按每窗事件密度定"},
+        {"name": "tau-density-on", "label": "密度阈值用于", "type": "choice", "choices": ["bg", "both"], "default": "bg"},
+        {"name": "bg-test", "label": "背景检验", "type": "choice", "choices": ["support", "contrast", "gain"], "default": "support"},
+        {"name": "models", "label": "运动个数", "type": "choice", "choices": ["1", "2"], "default": "2"},
+        {"name": "ego-prior", "label": "相机先验", "type": "choice", "choices": ["slow", "first"], "default": "slow", "help": "slow：不快于下面速度的那个运动是相机（手机拿稳、手在前面晃）"},
+        {"name": "ego-max-speed", "label": "相机最大速度 px/s", "type": "number", "default": 600},
+        {"name": "tau", "label": "固定阈值", "type": "int", "default": 3},
+        {"name": "gain", "label": "对象增益", "type": "number", "default": 1.5}
+      ]
+    }
+  ]
+}

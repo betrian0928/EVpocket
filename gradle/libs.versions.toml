@@ -1,5 +1,10 @@
 [versions]
 agp = "9.2.1"
+# The Kotlin Gradle plugin AGP 9.2.1's built-in Kotlin brings (gradlew buildEnvironment); :core must use the same.
+kotlin = "2.2.10"
+# Compose Multiplatform for the desktop app (:desktop); its desktop libraries need Kotlin >= 2.1 and its compiler is
+# the Kotlin compose plugin of the same version as Kotlin above.
+composeMultiplatform = "1.12.2"
 coreKtx = "1.10.1"
 junit = "4.13.2"
 junitVersion = "1.1.5"
@@ -26,6 +31,10 @@ androidx-camera-lifecycle  = { group = "androidx.camera",          name = "camer
 androidx-camera-view       = { group = "androidx.camera",          name = "camera-view",       version.ref = "cameraX" }
 androidx-camera-video      = { group = "androidx.camera",          name = "camera-video",      version.ref = "cameraX" }
 androidx-viewpager2        = { group = "androidx.viewpager2",       name = "viewpager2",         version.ref = "viewpager2" }
+compose-material           = { group = "org.jetbrains.compose.material", name = "material",  version.ref = "composeMultiplatform" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }

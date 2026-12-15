@@ -25,6 +25,12 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <!-- Layer boxes, pending selection, tap / marquee input (edit mode only) -->
+        <com.example.handyevent.EditOverlayView
+            android:id="@+id/editOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
         <!-- Top gradient + title -->
         <FrameLayout
             android:layout_width="match_parent"
@@ -39,7 +45,7 @@
                 android:textColor="#FFFFFF"
                 android:textSize="14sp"
                 android:textStyle="bold"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:paddingStart="18dp"
                 android:paddingEnd="70dp"
                 android:paddingVertical="16dp"
@@ -71,96 +77,50 @@
         android:layout_height="wrap_content"
         android:background="@drawable/bg_control_dock"
         android:orientation="vertical"
-        android:paddingHorizontal="18dp"
-        android:paddingTop="16dp"
+        android:paddingHorizontal="14dp"
+        android:paddingTop="12dp"
         android:paddingBottom="20dp">
 
-        <TextView
-            style="@style/ScreenEyebrow"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
-            android:text="EVENT PLAYBACK" />
-
-        <!-- Time row -->
+        <!-- Header: eyebrow on the left, position / duration on the right. The time used to sit in the
+             mode-chip row at 0 dp + weight 1, where the five chips left it no width: it wrapped one
+             character per line, made the row about 150 dp tall and was never readable. When the line
+             is tight (large system text) the eyebrow is ellipsized, the time stays whole. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:layout_marginBottom="2dp">
+            android:layout_marginBottom="4dp">
 
             <TextView
-                android:id="@+id/tvPlaybackTime"
+                style="@style/ScreenEyebrow"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:text="EVENT PLAYBACK · LAYERS" />
+
+            <TextView
+                android:id="@+id/tvPlaybackTime"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:maxLines="1"
                 android:textColor="@color/brand_cyan"
-                android:fontFamily="monospace"
+                android:fontFamily="@font/hud_mono"
                 android:textStyle="bold"
                 android:textSize="13sp"
-                android:text="0.0s / 0.0s" />
-
-            <Button
-                android:id="@+id/btnMlpfMode"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:minWidth="92dp"
-                android:paddingHorizontal="10dp"
-                android:background="@drawable/bg_speed_chip"
-                android:text="@string/mlpf_mode_shadow"
-                android:textColor="@color/brand_cyan"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:contentDescription="@string/mlpf_mode_switch_description" />
+                android:text="0.00s / 0.00s" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/tvMlpfStats"
+        <!-- Mode chips: edit toggle | A/B | layer colours | MOS | MLPF. Each sizes to its label (48 dp
+             minimum touch area); the row scrolls instead of squeezing when it is wider than the screen. -->
+        <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="2dp"
-            android:fontFamily="monospace"
-            android:text="@string/mlpf_stats_waiting"
-            android:textColor="#B3FFFFFF"
-            android:textSize="11sp" />
+            android:fillViewport="true"
+            android:scrollbars="none"
+            android:overScrollMode="never">
 
-        <!-- Progress slider -->
-        <SeekBar
-            android:id="@+id/seekPlayback"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="1000"
-            android:clickable="false"
-            android:focusable="false"
-            android:contentDescription="回放进度，只读"
-            android:progressTint="@color/brand_cyan"
-            android:progressBackgroundTint="@color/outline_subtle"
-            android:splitTrack="false"
-            android:thumb="@null" />
-
-        <!-- Play + Speed row -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingTop="12dp">
-
-            <!-- Play / Pause: big circular -->
-            <ImageButton
-                android:id="@+id/btnPlayPause"
-                android:layout_width="60dp"
-                android:layout_height="60dp"
-                android:src="@drawable/ic_pause"
-                android:scaleType="center"
-                android:background="@drawable/bg_play_button"
-                android:contentDescription="播放/暂停"
-                app:tint="#000814" />
-
-            <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
-
-            <!-- Speed chips -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -168,57 +128,415 @@
                 android:gravity="center_vertical">
 
                 <Button
-                    android:id="@+id/btnSpeed05"
+                    android:id="@+id/btnEditMode"
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp"
-                    android:text="0.5×"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
+                    android:paddingHorizontal="10dp"
+                    android:background="@drawable/bg_chip_touch"
+                    app:backgroundTint="@null"
+                    android:text="编辑"
+                    android:textColor="@color/text_secondary"
                     android:textSize="11sp"
                     android:textStyle="bold"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="进入或退出分层编辑模式" />
+
+                <Button
+                    android:id="@+id/btnAb"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
+                    android:paddingHorizontal="10dp"
+                    android:background="@drawable/bg_chip_touch"
+                    app:backgroundTint="@null"
+                    android:text="B 编辑后"
+                    android:textColor="@color/brand_cyan"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="在原始流与分层后的流之间切换" />
+
+                <Button
+                    android:id="@+id/btnLayerColors"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
+                    android:paddingHorizontal="8dp"
+                    android:background="@drawable/bg_chip_touch"
+                    app:backgroundTint="@null"
+                    android:text="◐ 分层色"
+                    android:textColor="@color/brand_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:layout_marginEnd="6dp"
+                    android:contentDescription="按层给事件着色；关闭时按极性着色" />
+
+                <Button
+                    android:id="@+id/btnMlpfMode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
+                    android:paddingHorizontal="8dp"
+                    android:background="@drawable/bg_speed_chip_touch"
+                    app:backgroundTint="@null"
+                    android:text="@string/mlpf_mode_shadow"
+                    android:textColor="@color/brand_cyan"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:contentDescription="@string/mlpf_mode_switch_description" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/tvMlpfStats"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/hud_mono"
+            android:text="@string/mlpf_stats_waiting"
+            android:textColor="#B3FFFFFF"
+            android:textSize="10sp" />
+
+        <!-- Scrubbable timeline with layer spans -->
+        <com.example.handyevent.EditTimelineView
+            android:id="@+id/editTimeline"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:contentDescription="时间线：拖动定位，点击层条选择层" />
+
+        <!-- Layer chips -->
+        <HorizontalScrollView
+            android:id="@+id/layerChipsScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/layerChips"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingVertical="2dp" />
+        </HorizontalScrollView>
+
+        <!-- Selected-layer actions -->
+        <!-- Scrolls instead of squeezing chips when the row is wider than the screen; fills the width otherwise. -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fillViewport="true"
+            android:scrollbars="none"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:id="@+id/layerActionRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:visibility="gone">
+
+                <Button
+                    android:id="@+id/btnLayerToggle"
+                    style="@style/EditChip"
+                    android:text="隐藏" />
+
+                <Button
+                    android:id="@+id/btnLayerSolo"
+                    style="@style/EditChip"
+                    android:text="独显" />
+
+                <!-- 跟踪 (2026-11-28): follows the selected layer's track from its last keyframe to its end, in the view
+                     the object was tapped in, and adds the steps as keyframes; dim unless the layer has exactly one track. -->
+                <Button
+                    android:id="@+id/btnLayerFollow"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_cyan"
+                    android:text="跟踪" />
+
+                <Button
+                    android:id="@+id/btnLayerShowAll"
+                    style="@style/EditChip"
+                    android:text="全部显示" />
+
+                <Button
+                    android:id="@+id/btnLayerDelete"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_red"
+                    android:text="删除层" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Edit tools: time window of the pending selection -->
+        <!-- Scrolls instead of squeezing chips when the row is wider than the screen; fills the width otherwise. -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fillViewport="true"
+            android:scrollbars="none"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:id="@+id/editWindowRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:visibility="gone">
+
+                <Button
+                    android:id="@+id/btnSetT0"
+                    style="@style/EditChip"
+                    android:text="[ 起点" />
+
+                <Button
+                    android:id="@+id/btnSetT1"
+                    style="@style/EditChip"
+                    android:text="终点 ]" />
+
+                <Space android:layout_width="6dp" android:layout_height="1dp" />
+
+                <Button
+                    android:id="@+id/btnWin01"
+                    style="@style/EditChip"
+                    android:text="0.1s" />
+
+                <Button
+                    android:id="@+id/btnWin05"
+                    style="@style/EditChip"
+                    android:text="0.5s" />
+
+                <Button
+                    android:id="@+id/btnWin2"
+                    style="@style/EditChip"
+                    android:text="2s" />
+
+                <Button
+                    android:id="@+id/btnWinEnd"
+                    style="@style/EditChip"
+                    android:text="到结尾" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Edit tools: what to do with the pending selection -->
+        <!-- Scrolls instead of squeezing chips when the row is wider than the screen; fills the width otherwise. -->
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fillViewport="true"
+            android:scrollbars="none"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:id="@+id/editActionRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:visibility="gone">
+
+                <Button
+                    android:id="@+id/btnCut"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_red"
+                    android:text="✂ 删除" />
+
+                <Button
+                    android:id="@+id/btnIsolate"
+                    style="@style/EditChip"
+                    android:text="◰ 隔离" />
+
+                <Button
+                    android:id="@+id/btnLabel"
+                    style="@style/EditChip"
+                    android:text="◻ 标注" />
+
+                <!-- The pending tap as a keyframe of the selected layer's track (2026-11-28): a few taps on a moving
+                     object make a cut that follows it. Dim until a track layer is selected and something is tapped. -->
+                <Button
+                    android:id="@+id/btnAddKey"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_cyan"
+                    android:text="＋关键帧" />
+
+                <!-- Drops the selected track's keyframe nearest to the frame on screen (2026-11-28): one bad step of a
+                     follow, without undoing the rest. Dim unless the track has two keyframes or more. -->
+                <Button
+                    android:id="@+id/btnRemoveKey"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_cyan"
+                    android:text="－关键帧" />
+
+                <!-- Undo and cancel belong to the commit group: on a phone the row is wider than the screen, and
+                     at its far end they were off-screen (found on the device, 2026-11-20). The one-shot suppliers
+                     go last instead. -->
+                <Button
+                    android:id="@+id/btnUndo"
+                    style="@style/EditChip"
+                    android:text="撤销" />
+
+                <!-- Brings back what 撤销 took (2026-11-28); a new edit since then clears it. Dim when there is nothing. -->
+                <Button
+                    android:id="@+id/btnRedo"
+                    style="@style/EditChip"
+                    android:text="重做" />
+
+                <Button
+                    android:id="@+id/btnClearPending"
+                    style="@style/EditChip"
+                    android:text="取消" />
+
+                <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+                <Button
+                    android:id="@+id/btnAutoLayers"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_cyan"
+                    android:text="⟲ 自动分层" />
+
+                <Button
+                    android:id="@+id/btnImuLayer"
+                    style="@style/EditChip"
+                    android:textColor="@color/brand_cyan"
+                    android:text="⟲ IMU 运动场" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/tvEditStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/hud_mono"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp"
+            android:maxLines="5"
+            android:ellipsize="end"
+            android:text="" />
+
+        <!-- Play + step + speed row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingTop="8dp">
+
+            <Button
+                android:id="@+id/btnStepBack"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/chip_touch_height"
+                android:minWidth="@dimen/chip_touch_min_width"
+                android:padding="0dp"
+                android:background="@drawable/bg_speed_chip_touch"
+                app:backgroundTint="@null"
+                android:text="−10ms"
+                android:textColor="#CCFFFFFF"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:layout_marginEnd="4dp"
+                android:contentDescription="后退 10 毫秒，长按 100 毫秒" />
+
+            <!-- Play / Pause: big circular -->
+            <ImageButton
+                android:id="@+id/btnPlayPause"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:src="@drawable/ic_pause"
+                android:scaleType="center"
+                android:background="@drawable/bg_play_button"
+                android:contentDescription="播放/暂停"
+                app:tint="#000814" />
+
+            <Button
+                android:id="@+id/btnStepForward"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/chip_touch_height"
+                android:minWidth="@dimen/chip_touch_min_width"
+                android:padding="0dp"
+                android:background="@drawable/bg_speed_chip_touch"
+                app:backgroundTint="@null"
+                android:text="+10ms"
+                android:textColor="#CCFFFFFF"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:layout_marginStart="4dp"
+                android:contentDescription="前进 10 毫秒，长按 100 毫秒" />
+
+            <!-- Speed chips: right-aligned in the space left by the step and play buttons; on a narrow screen
+                 or with large text they scroll instead of being squeezed. Each chip is a 48 dp touch area
+                 whose background is inset 2 dp at the sides, which is the visible gap between chips. -->
+            <HorizontalScrollView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fillViewport="true"
+                android:scrollbars="none"
+                android:overScrollMode="never">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="end|center_vertical">
+
+                <Button
+                    android:id="@+id/btnSpeed05"
+                    android:layout_width="wrap_content"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
+                    android:text="0.5×"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
                     android:textColor="#CCFFFFFF"
-                    android:background="@drawable/bg_speed_chip"
-                    android:padding="0dp"
-                    android:layout_marginEnd="4dp" />
+                    android:background="@drawable/bg_speed_chip_touch"
+                    app:backgroundTint="@null"
+                    android:padding="0dp" />
 
                 <Button
                     android:id="@+id/btnSpeed1"
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
                     android:text="1×"
-                    android:textSize="11sp"
+                    android:textSize="10sp"
                     android:textStyle="bold"
                     android:textColor="#000814"
-                    android:background="@drawable/bg_speed_chip"
-                    android:padding="0dp"
-                    android:layout_marginEnd="4dp" />
+                    android:background="@drawable/bg_speed_chip_touch"
+                    app:backgroundTint="@null"
+                    android:padding="0dp" />
 
                 <Button
                     android:id="@+id/btnSpeed2"
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
                     android:text="2×"
-                    android:textSize="11sp"
+                    android:textSize="10sp"
                     android:textStyle="bold"
                     android:textColor="#CCFFFFFF"
-                    android:background="@drawable/bg_speed_chip"
-                    android:padding="0dp"
-                    android:layout_marginEnd="4dp" />
+                    android:background="@drawable/bg_speed_chip_touch"
+                    app:backgroundTint="@null"
+                    android:padding="0dp" />
 
                 <Button
                     android:id="@+id/btnSpeed4"
                     android:layout_width="wrap_content"
-                    android:layout_height="48dp"
-                    android:minWidth="48dp"
+                    android:layout_height="@dimen/chip_touch_height"
+                    android:minWidth="@dimen/chip_touch_min_width"
                     android:text="4×"
-                    android:textSize="11sp"
+                    android:textSize="10sp"
                     android:textStyle="bold"
                     android:textColor="#CCFFFFFF"
-                    android:background="@drawable/bg_speed_chip"
+                    android:background="@drawable/bg_speed_chip_touch"
+                    app:backgroundTint="@null"
                     android:padding="0dp" />
 
             </LinearLayout>
+
+            </HorizontalScrollView>
 
         </LinearLayout>
 

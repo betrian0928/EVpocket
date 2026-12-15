@@ -124,7 +124,10 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
         rotation: Int,
         roi: Rect?,
         surfaceWidth: Int,
-        surfaceHeight: Int
+        surfaceHeight: Int,
+        /** `vec4[16]` of layer colours by slot (LayerPalette.rgba()). */
+        layerColors: FloatArray,
+        colorByLayer: Boolean
     ) {
         val width = surfaceWidth.coerceAtLeast(1)
         val height = surfaceHeight.coerceAtLeast(1)
@@ -142,7 +145,10 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
 
         uploadDueEvents(source, displayNow)
         val appliedDisplayNow = source.safeGpuPresentationTimestamp(displayNow)
-        drawDisplay(appliedDisplayNow, mode, accumulationMs, fadeTailMs, tauMs, rotation, roi, width, height)
+        drawDisplay(
+            appliedDisplayNow, mode, accumulationMs, fadeTailMs, tauMs, rotation, roi, width, height,
+            layerColors, colorByLayer, source.sourceWidth, source.sourceHeight
+        )
     }
 
     fun swapBuffers(): Boolean =
@@ -244,13 +250,29 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
         rotation: Int,
         roi: Rect?,
         width: Int,
-        height: Int
+        height: Int,
+        layerColors: FloatArray,
+        colorByLayer: Boolean,
+        /** Shown part of the sensor frame, from its top-left corner (EventRenderer.setSourceSize); the state buffer keeps its 1280 stride. */
+        sensorWidth: Int,
+        sensorHeight: Int
     ) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(displayProgram)
 
         GLES30.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 1, pixelStateSsbo)
+
+        GLES30.glUniform1i(
+            GLES30.glGetUniformLocation(displayProgram, "uColorByLayer"),
+            if (colorByLayer) 1 else 0
+        )
+        GLES30.glUniform4fv(
+            GLES30.glGetUniformLocation(displayProgram, "uLayerColors"),
+            LayerPalette.MAX_SLOTS,
+            layerColors,
+            0
+        )
 
         GLES30.glUniform1ui(
             GLES30.glGetUniformLocation(displayProgram, "uNow"), displayNow
@@ -280,7 +302,7 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
         )
         GLES30.glUniform2f(
             GLES30.glGetUniformLocation(displayProgram, "uSensorSize"),
-            EventRenderer.CAM_W.toFloat(), EventRenderer.CAM_H.toFloat()
+            sensorWidth.toFloat(), sensorHeight.toFloat()
         )
         if (roi != null) {
             GLES30.glUniform1i(GLES30.glGetUniformLocation(displayProgram, "uRoiEnabled"), 1)
@@ -368,11 +390,15 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
                 if (i >= uEventCount) return;
                 uint packed = events[i].x;
                 uint timestamp = events[i].y;
-                uint x = packed >> 11;
+                uint x = (packed >> 11) & 2047u;
                 uint y = (packed >> 1) & 1023u;
+                uint slot = (packed >> 22) & 15u;       // LayerPalette colour slot
                 if (x >= 1280u || y >= 720u) return;
 
-                uint state = (timestamp << 1) | (packed & 1u);
+                // Timestamp in 16 us quanta (27 bits, the same 35.8 min span as before) above the
+                // colour slot and the polarity: the newest event still wins the atomicMax, and a
+                // tie inside one quantum is settled by slot then polarity.
+                uint state = ((timestamp >> 4) << 5) | (slot << 1) | (packed & 1u);
                 atomicMax(pixelStates[y * 1280u + x], state);
             }
         """
@@ -407,6 +433,8 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
             uniform vec2 uSensorSize;
             uniform int uRoiEnabled;
             uniform vec4 uRoi;
+            uniform int uColorByLayer;
+            uniform vec4 uLayerColors[16];
             in vec2 vUv;
             out vec4 outColor;
 
@@ -441,10 +469,13 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
                 ivec2 texel = ivec2(clamp(sensorUv * uSensorSize,
                     vec2(0.0), uSensorSize - vec2(1.0)));
                 uint state = pixelStates[uint(texel.y) * 1280u + uint(texel.x)];
-                uint timestamp = state >> 1;
+                uint timestamp = (state >> 5) << 4;     // 16 us quanta, see the compute shader
+                uint slot = (state >> 1) & 15u;
                 uint polarity = state & 1u;
+                bool layered = uColorByLayer == 1 && slot != uint(0);
+                vec4 layerColor = uLayerColors[int(slot)];
 
-                if (timestamp == uint(0) || timestamp == 0xffffffffu) {
+                if (state == uint(0) || state == 0xffffffffu) {
                     outColor = (uMode == 0)
                         ? vec4(30.0/255.0, 37.0/255.0, 52.0/255.0, 1.0)
                         : vec4(1.0);
@@ -452,9 +483,11 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
                     uint ageUs = (uNow >= timestamp) ? (uNow - timestamp) : uint(0);
                     if (uMode == 0) {
                         vec4 bg = vec4(30.0/255.0, 37.0/255.0, 52.0/255.0, 1.0);
-                        vec4 eventColor = (polarity == uint(1))
-                            ? vec4(1.0)
-                            : vec4(64.0/255.0, 126.0/255.0, 200.0/255.0, 1.0);
+                        vec4 eventColor = layered
+                            ? ((polarity == uint(1)) ? layerColor : mix(bg, layerColor, 120.0/255.0))
+                            : ((polarity == uint(1))
+                                ? vec4(1.0)
+                                : vec4(64.0/255.0, 126.0/255.0, 200.0/255.0, 1.0));
                         if (ageUs <= uAccumulationUs) outColor = eventColor;
                         else if (ageUs >= uAccumulationUs + uFadeTailUs) outColor = bg;
                         else {
@@ -464,8 +497,9 @@ internal class OpenGlEventBackend(private val windowSurface: Surface) {
                         }
                     } else {
                         float intensity = exp(-(float(ageUs) / 1000.0) / max(uTauMs, 1.0));
-                        vec3 eventColour = (polarity == uint(1))
-                            ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+                        vec3 eventColour = layered
+                            ? layerColor.rgb
+                            : ((polarity == uint(1)) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0));
                         outColor = vec4(mix(vec3(1.0), eventColour, intensity), 1.0);
                     }
                 }

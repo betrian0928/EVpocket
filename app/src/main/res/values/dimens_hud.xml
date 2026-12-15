@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Playback editor chips: a 48 dp touch area (Android minimum) around a 40 dp visible chip;
+         the backgrounds (bg_chip_touch, bg_speed_chip_touch) are inset by the difference. -->
+    <dimen name="chip_touch_height">48dp</dimen>
+    <dimen name="chip_touch_min_width">48dp</dimen>
+</resources>

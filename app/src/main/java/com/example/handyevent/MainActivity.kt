@@ -228,6 +228,8 @@ class MainActivity : AppCompatActivity() {
 
     // ── Lifecycle ──────────────────────────────────────────────────────────
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The shared core (:core) reports errors through CoreLog; on the phone they go to logcat as before.
+        CoreLog.sink = { tag, message, error -> android.util.Log.e(tag, message, error) }
         installSplashScreen()
         super.onCreate(savedInstanceState)
         AlgorithmModeController.suspendIndependent(suspendMainConsumers)

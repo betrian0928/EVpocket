@@ -58,6 +58,11 @@ class EventRgbStereoCalibrationFragment : Fragment() {
     private lateinit var rotatedCanvas: android.graphics.Canvas
     private val rotationMatrix = android.graphics.Matrix()
     private var openCvReady = false
+    // True once onViewCreated got past every early return (OpenCV, manager, both intrinsics) and created
+    // the preview bitmaps. onStart used to check only `manager != null`, so with an intrinsic missing it
+    // started the camera and the refresh loop anyway, and refreshOnce() crashed on the uninitialised
+    // previewBitmap 80 ms after the page opened.
+    private var setupComplete = false
 
     private val mainActivity get() = requireActivity() as MainActivity
     private val eventRepo = EventStreamRepository.get()
@@ -101,6 +106,7 @@ class EventRgbStereoCalibrationFragment : Fragment() {
 
     override fun onViewCreated(view: View, saved: Bundle?) {
         super.onViewCreated(view, saved)
+        setupComplete = false
 
         ivEvent       = view.findViewById(R.id.ivEventPreviewStereo)
         overlayEv     = view.findViewById(R.id.overlayEventStereo)
@@ -211,6 +217,7 @@ class EventRgbStereoCalibrationFragment : Fragment() {
         }
 
         updateProgress()
+        setupComplete = true
     }
 
     private fun disableAllControls() {
@@ -226,7 +233,7 @@ class EventRgbStereoCalibrationFragment : Fragment() {
         mainActivity.suspendMainConsumers = true   // 关闭主界面消费者，避免 CPU 抢占
         eventRepo.addEventListener(eventListener)
         rgbRepo.addFrameListener(rgbFrameListener)
-        if (manager != null) {
+        if (manager != null && setupComplete) {
             startRgbCamera()
             startRefreshLoop()
         }

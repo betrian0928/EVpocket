@@ -83,11 +83,15 @@ object PreviewGeometryMapper {
             )
         }
 
-        /** Inverse for a user-selected region in this exact preview viewport. */
-        fun unmapPoint(x: Float, y: Float): Point {
-            require(x.isFinite() && y.isFinite())
-            val rx = (x - offsetX) / scale
-            val ry = (y - offsetY) / scale
+        /**
+         * Inverse of [mapPoint]: viewport pixel → sensor coordinates, e.g. for a user-selected
+         * region in this exact preview viewport. The result lies outside the sensor when the
+         * viewport point falls in a centre-crop margin; callers clamp.
+         */
+        fun unmapPoint(viewX: Float, viewY: Float): Point {
+            require(viewX.isFinite() && viewY.isFinite()) { "Point coordinates must be finite" }
+            val rx = (viewX - offsetX) / scale
+            val ry = (viewY - offsetY) / scale
             return when (rotationDegrees) {
                 0 -> Point(rx, ry)
                 90 -> Point(ry, sourceHeight - rx)

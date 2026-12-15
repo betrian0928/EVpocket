@@ -15,6 +15,16 @@ HandyEvent 把手机作为事件相机的便携主机，优先保证采集会话
 4. 预览与算法采用有界队列，避免无界内存增长；
 5. 算法关闭时不加载模型，也不复制事件批。
 
+## 模块划分
+
+| Gradle 模块 | 内容 |
+|---|---|
+| `app` | Android 应用：USB 传输、预览、录制、标定、端侧算法和回放页的编辑模式 |
+| `core` | 纯 Kotlin/JVM，手机和电脑共用：EVT3 解码、可定位回放、MLPF 去噪、事件图层与编辑命令、命令行 `evlayers` |
+| `desktop` | 电脑端软件（Compose Multiplatform Desktop），在 `core` 上打开、播放和编辑 RAW |
+
+`core` 不依赖 Android，所以同一份 `layers.json` 在手机和电脑上得到逐事件相同的分层。
+
 ## 数据流
 
 ```text
@@ -48,7 +58,7 @@ EventStreamRepository
 | `DeviceCompatibility.kt` | 兼容级别判断与诊断报告 |
 | `SilkyEvCamInit.kt` | 当前已验证板卡的初始化实现 |
 | `UsbReader.kt` | USB请求、录制写入和会话完整性计数 |
-| `Evt3Decoder.kt` | EVT3事件与时间戳解码 |
+| `Evt3Decoder.kt`（`core`） | EVT3事件与时间戳解码 |
 | `EventStreamRepository.kt` | 连接状态和解码事件分发 |
 
 ### 预览与回放
@@ -58,7 +68,7 @@ EventStreamRepository
 | `EventRenderer.kt` | 事件画面状态与Canvas渲染 |
 | `OpenGlEventBackend.kt` | OpenGL事件渲染后端 |
 | `PreviewFragment.kt` | 主预览、录制入口和叠加层 |
-| `PlaybackEngine.kt` | RAW按传感器时间轴回放 |
+| `PlaybackEngine.kt`（`core`） | RAW按传感器时间轴回放、定位和逐事件分层 |
 | `GalleryFragment.kt` | 会话浏览、选择和管理 |
 
 ### 录制与数据
@@ -98,6 +108,21 @@ EventStreamRepository
 不参与USB/RAW录制的核心正确性承诺。后续神经网络应通过独立算法接口接入，并在录制结束后
 进行首轮端侧推理验证。
 
+### 事件图层编辑
+
+| 文件 | 职责 |
+|---|---|
+| `core/…/EventLayers.kt` | 图层、规则（框加时间、像素集、轨迹、噪声、运动场）与 `layers.json` |
+| `core/…/LayerAssigner.kt` | 逐事件分层，带状态的规则随流携带状态 |
+| `core/…/LayerEdits.kt` | 编辑命令：提交选区、时间窗、合并供应方结果、改规则时间 |
+| `core/…/ClusterSelector.kt` | 点选：在活动图上取连通集团 |
+| `core/…/KeyframeTracker.kt` | 关键帧与跟踪 |
+| `core/…/AutoLayering.kt` / `ImuMotionField.kt` | 自动分层；IMU 运动场 |
+| `app/…/PlaybackFragment.kt`、`EditOverlayView.kt`、`EditTimelineView.kt` | 手机回放页的编辑模式 |
+| `desktop/` | 电脑端窗口、时间线和供应方面板 |
+
+使用方法见 [事件图层编辑器](EVENT_LAYER_EDITOR.md)。
+
 ## 扩展规则
 
 ### 增加事件算法
@@ -118,5 +143,5 @@ EventStreamRepository
 
 ## 测试边界
 
-纯Kotlin测试覆盖解码、时间轴、配置、队列所有权、算法协调和完整性逻辑；Android测试
+纯Kotlin测试（`core`、`desktop` 和 `app` 的单元测试）覆盖解码、时间轴、配置、队列所有权、算法协调、完整性逻辑和图层编辑；Android测试
 覆盖平台交互。任何涉及USB、相机供电或持续吞吐的改变仍需要真实设备回归。

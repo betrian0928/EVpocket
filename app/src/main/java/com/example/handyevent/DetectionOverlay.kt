@@ -37,7 +37,9 @@ class DetectionOverlay @JvmOverloads constructor(
     private val tmpBoxRect = RectF()
 
     fun updateFrame(value: AlgorithmFrame?) {
-        if (value == null && frame == null) return
+        // StateFlow may replay its current value when a Fragment restarts. The immutable frame
+        // object is already on screen, so redrawing it cannot improve freshness.
+        if (value === frame) return
         frame = value
         invalidate()
     }
@@ -69,8 +71,10 @@ class DetectionOverlay @JvmOverloads constructor(
             tmpBoxRect.set(visible.left, visible.top, visible.right, visible.bottom)
             canvas.drawRoundRect(tmpBoxRect, 8f, 8f, boxPaint)
 
-            val label = if (current.vibration != null &&
-                current.vibration.frequencyHz == null
+            // A local copy: AlgorithmFrame lives in :core now, and Kotlin does not smart-cast another module's property.
+            val vibration = current.vibration
+            val label = if (vibration != null &&
+                vibration.frequencyHz == null
             ) {
                 det.label
             } else "%s %d%%".format(det.label, (det.score * 100).toInt())

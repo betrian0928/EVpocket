@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- bg_chip drawn 40 dp tall inside a 48 dp touch area (@dimen/chip_touch_height). -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/bg_chip"
+    android:insetTop="4dp"
+    android:insetBottom="4dp" />

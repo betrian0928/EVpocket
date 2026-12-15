@@ -9,8 +9,9 @@
 
         <item name="colorSecondary">@color/brand_teal</item>
         <item name="colorOnSecondary">#001A14</item>
-        <item name="colorSecondaryContainer">#1A3F38</item>
-        <item name="colorOnSecondaryContainer">@color/brand_teal</item>
+        <!-- Checked segments and tonal buttons read cyan (Material 3 takes them from the secondary container). -->
+        <item name="colorSecondaryContainer">#0F2C36</item>
+        <item name="colorOnSecondaryContainer">@color/brand_cyan</item>
 
         <item name="colorTertiary">@color/brand_amber</item>
         <item name="colorError">@color/brand_red</item>
@@ -29,6 +30,13 @@
         <item name="android:windowBackground">@color/surface_0</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:colorControlHighlight">@color/brand_cyan_glow</item>
+
+        <!-- Tech theme: chamfered buttons and cards, 1 px lines -->
+        <item name="materialButtonStyle">@style/Widget.HandyEvent.Button</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.HandyEvent.Button.Outlined</item>
+        <item name="materialCardViewStyle">@style/HandyCard</item>
+        <!-- Every AlertDialog in the app is androidx.appcompat (6 call sites): HUD panel instead of the stock grey box. -->
+        <item name="alertDialogTheme">@style/ThemeOverlay.HandyEvent.Dialog.Alert</item>
 
         <!-- System bars edge-to-edge -->
         <item name="android:statusBarColor">@android:color/transparent</item>
@@ -49,10 +57,57 @@
         <item name="postSplashScreenTheme">@style/Theme.HandyEvent</item>
     </style>
 
+    <!-- Tech theme shapes: cut (chamfered) corners instead of rounded ones. -->
+    <style name="ShapeAppearance.HandyEvent.Cut.Small" parent="">
+        <item name="cornerFamily">cut</item>
+        <item name="cornerSize">6dp</item>
+    </style>
+
+    <!-- Panels: top-left and bottom-right cut, the other two square. -->
+    <style name="ShapeAppearance.HandyEvent.Panel" parent="">
+        <item name="cornerFamily">cut</item>
+        <item name="cornerSizeTopLeft">14dp</item>
+        <item name="cornerSizeTopRight">0dp</item>
+        <item name="cornerSizeBottomRight">14dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+    </style>
+
+    <!-- The default MaterialButton style: any attribute set here also reaches buttons whose explicit
+         style leaves it unset (text buttons), so it carries the shape only. -->
+    <style name="Widget.HandyEvent.Button" parent="Widget.Material3.Button">
+        <item name="shapeAppearance">@style/ShapeAppearance.HandyEvent.Cut.Small</item>
+    </style>
+
+    <!-- Outlined actions and segmented toggles: grey-blue line, a checked segment lights up cyan. -->
+    <style name="Widget.HandyEvent.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="shapeAppearance">@style/ShapeAppearance.HandyEvent.Cut.Small</item>
+        <item name="strokeColor">@color/hud_outlined_stroke</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="backgroundTint">@color/hud_outlined_bg</item>
+        <item name="android:textColor">@color/hud_outlined_text</item>
+        <item name="iconTint">@color/hud_outlined_text</item>
+        <item name="rippleColor">@color/hud_cyan_glow</item>
+    </style>
+
+    <style name="Widget.HandyEvent.Button.Tonal" parent="Widget.Material3.Button.TonalButton">
+        <item name="shapeAppearance">@style/ShapeAppearance.HandyEvent.Cut.Small</item>
+        <item name="strokeColor">@color/hud_cyan_line</item>
+        <item name="strokeWidth">1dp</item>
+    </style>
+
+    <style name="ThemeOverlay.HandyEvent.Dialog.Alert" parent="ThemeOverlay.Material3.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog_hud</item>
+        <item name="colorPrimary">@color/brand_cyan</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+    </style>
+
     <!-- Card style -->
     <style name="HandyCard" parent="Widget.Material3.CardView.Filled">
         <item name="cardBackgroundColor">@color/surface_1</item>
-        <item name="cardCornerRadius">18dp</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.HandyEvent.Panel</item>
+        <!-- Cut corners would otherwise pad the content inwards (and clip long labels). -->
+        <item name="cardPreventCornerOverlap">false</item>
         <item name="cardElevation">0dp</item>
         <item name="strokeColor">@color/outline_subtle</item>
         <item name="strokeWidth">1dp</item>
@@ -63,7 +118,8 @@
         <item name="android:textColor">@color/text_primary</item>
         <item name="android:textSize">16sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:letterSpacing">0.02</item>
+        <item name="android:fontFamily">sans-serif-condensed</item>
+        <item name="android:letterSpacing">0.04</item>
     </style>
 
     <style name="SectionHint">
@@ -76,7 +132,8 @@
         <item name="android:textColor">@color/text_tertiary</item>
         <item name="android:textSize">11sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:letterSpacing">0.08</item>
+        <item name="android:fontFamily">@font/hud_mono</item>
+        <item name="android:letterSpacing">0.12</item>
         <item name="android:maxLines">1</item>
     </style>
 
@@ -84,7 +141,7 @@
         <item name="android:textColor">@color/text_primary</item>
         <item name="android:textSize">15sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:fontFamily">monospace</item>
+        <item name="android:fontFamily">@font/hud_mono</item>
         <item name="android:maxLines">1</item>
     </style>
 
@@ -100,7 +157,8 @@
         <item name="android:textColor">@color/text_secondary</item>
         <item name="android:textSize">10sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:letterSpacing">0.06</item>
+        <item name="android:fontFamily">@font/hud_mono</item>
+        <item name="android:letterSpacing">0.08</item>
         <item name="android:background">@drawable/bg_data_badge</item>
     </style>
 
@@ -116,7 +174,30 @@
         <item name="android:textColor">@color/brand_cyan</item>
         <item name="android:textSize">10sp</item>
         <item name="android:textStyle">bold</item>
-        <item name="android:letterSpacing">0.12</item>
+        <item name="android:fontFamily">@font/hud_mono</item>
+        <item name="android:letterSpacing">0.2</item>
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <!-- Compact action chips of the playback layer editor; selected state comes from bg_chip. -->
+    <!-- 48 dp touch area (Android minimum), 40 dp visible chip: the background is inset 4 dp top and
+         bottom, which also leaves an 8 dp visible gap between rows. -->
+    <style name="EditChip">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">@dimen/chip_touch_height</item>
+        <item name="android:minWidth">@dimen/chip_touch_min_width</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/bg_chip_touch</item>
+        <!-- <Button> inflates as MaterialButton under Theme.Material3, which tints any background
+             with colorPrimary: the chip became solid cyan and cyan labels vanished on the phone. -->
+        <item name="backgroundTint">@null</item>
+        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
         <item name="android:maxLines">1</item>
     </style>
 </resources>
